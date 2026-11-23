@@ -99,6 +99,10 @@
    :compose/suite-needs-not-in-run 400
    :compose/run-busy 409
    :compose/run-not-up 409
+   ;; a suite's :suite/ready step did not answer ready: its cells could not run
+   :suite/not-ready 503
+   ;; the runner exited with its suite's :suite/not-ready-exit code
+   :runner/not-ready 503
    :compose/interrupted 503
    :compose/no-suite-runner 503
    :compose/runner-threw 500

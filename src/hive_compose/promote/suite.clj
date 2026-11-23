@@ -468,6 +468,41 @@
                  (cond-> (assoc common :runner :command :command command)
                    (:suite/dir suite) (assoc :dir (:suite/dir suite))))))))))))
 
+(def default-ready-timeout-s
+  "How long a suite's readiness step (`:suite/ready`) may take when it sets
+   no `:suite/ready-timeout-s`."
+  300)
+
+(defn ready-spec
+  "The RunnerSpec of `suite`'s readiness step, run before its first cell:
+   cell spec `spec` (that first cell's) with `:suite/ready` as its command,
+   `:suite/ready-timeout-s` (default `default-ready-timeout-s`) as its
+   deadline, its own test id `<test-id>#ready` and container name, nothing
+   to collect. nil when the suite declares no readiness step. It runs where
+   the suite's tests run (its image, or the host in `:suite/dir`) with the
+   same env, so it sees the stack exactly as the tests will."
+  [suite spec]
+  (when-let [ready (:suite/ready suite)]
+    (cond-> (-> spec
+                (dissoc :collect-from :verdict-policy :ready)
+                (assoc :command ready
+                       :timeout-ms (* 1000 (long (or (:suite/ready-timeout-s suite) default-ready-timeout-s)))
+                       :test-id (str (:test-id spec) "#ready")))
+      (:name spec) (assoc :name (str (:name spec) "-ready")))))
+
+(defn ready-outcome
+  "{:ready? bool :exit n? :timed-out? bool? :error kw?} of a readiness step
+   from its runner answer `answer` (an ISuiteRunner Result): ready ONLY on a
+   clean exit 0 that did not time out; a runner that could not start is not
+   ready, its category kept as :error."
+  [answer]
+  (if (r/err? answer)
+    {:ready? false :error (:error answer)}
+    (let [{:keys [exit timed-out?]} (:ok answer)]
+      (cond-> {:ready? (and (not timed-out?) (number? exit) (zero? exit))}
+        (some? exit) (assoc :exit exit)
+        timed-out? (assoc :timed-out? true)))))
+
 (def RunnerSpec
   "What `runner-spec` answers. Kept here because the stack schema belongs to
    core."
@@ -525,10 +560,12 @@
 (defn verdict-policy
   "The cell-verdict policy of `suite` for a call whose `skip-fails?` is given
    (nil: the suite's own `:suite/skip-fails?`, default false):
-   {:report-required? bool :skip-fails? bool}."
+   {:report-required? bool :skip-fails? bool :not-ready-exit n?}; the last
+   only when the suite opts in with `:suite/not-ready-exit`."
   [suite skip-fails?]
-  {:report-required? (report-required? suite)
-   :skip-fails? (boolean (if (some? skip-fails?) skip-fails? (:suite/skip-fails? suite)))})
+  (cond-> {:report-required? (report-required? suite)
+           :skip-fails? (boolean (if (some? skip-fails?) skip-fails? (:suite/skip-fails? suite)))}
+    (some? (:suite/not-ready-exit suite)) (assoc :not-ready-exit (:suite/not-ready-exit suite))))
 
 (defn- skipped-count [report]
   (max (get-in report [:report/totals :skipped] 0)
@@ -545,9 +582,16 @@
    and holds at least one case, and no case failed. A test saying no is
    :failed; anything that could not run, or whose report cannot be trusted,
    is :error (exit 2).
+   - The suite's readiness step said not ready (:not-ready?): :error
+     :suite/not-ready; no test ran.
+   - The runner exited with the suite's opt-in `:not-ready-exit` code
+     (`:suite/not-ready-exit`): :error :runner/not-ready, whatever the
+     report holds. A suite that does not opt in keeps every rule below,
+     exit 2 included.
    - A report error other than :report/none (malformed, truncated,
-     unreadable, uncollectable): :error with the report category as reason,
-     whatever the exit code and whatever :report-required? says.
+     unreadable, uncollectable, a go package that failed with no failed
+     test): :error with the report category as reason, whatever the exit
+     code and whatever :report-required? says.
    - No report: :error (reason :report/none) when one is required, :error
      (reason :runner/oom or :runner/timeout) when it was killed, else the
      exit code is the verdict (0 :passed, else :error: it died before it
@@ -560,13 +604,15 @@
      case itself stays :skipped in the report).
    - Anything else: :passed."
   ([exit report] (cell-verdict exit report nil))
-  ([exit report {:keys [report-required? skip-fails? timed-out? oom?]}]
+  ([exit report {:keys [report-required? skip-fails? timed-out? oom? not-ready? not-ready-exit]}]
    (let [clean? (and (number? exit) (zero? exit))
          [rep rerr] (cond (r/ok? report) [(:ok report) nil]
                           (r/err? report) [nil (:error report)]
                           :else [report nil])
          killed (cond oom? :runner/oom timed-out? :runner/timeout)]
      (cond
+       not-ready? {:status :error :reason :suite/not-ready}
+       (and (some? not-ready-exit) (= exit not-ready-exit)) {:status :error :reason :runner/not-ready}
        (and rerr (not= :report/none rerr)) {:status :error :reason rerr}
        (nil? rep) (cond report-required? {:status :error :reason :report/none}
                         killed {:status :error :reason killed}

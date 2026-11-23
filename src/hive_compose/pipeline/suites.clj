@@ -408,6 +408,36 @@
 
 ;; ---------------------------------------------------------------------------
 ;; test!
+(defn- ready!
+  "{:ready? ..} (promote.suite/ready-outcome) of the readiness step of the
+   suite of cell spec `spec` (`:suite/ready`), run through the suite runner
+   under the claim lease, or nil when the suite declares none."
+  [ctx spec]
+  (when-let [rs (suite/ready-spec (get (suites-of ctx) (get-in spec [:cell :suite/id])) spec)]
+    (let [l (lease! ctx (:run spec) (+ (:timeout-ms rs) (* 10 60 1000)))]
+      (if (r/err? l)
+        {:ready? false :error (:error l)}
+        (assoc (suite/ready-outcome (run-runner (:suite-runner ctx) rs))
+               :timeout-s (quot (:timeout-ms rs) 1000))))))
+
+(defn- not-ready-cell
+  "The :error :suite/not-ready cell result of `spec`, whose suite's
+   readiness step answered `ready`: no test command ran. Written to its
+   result.edn like any cell, so `why` reads it."
+  [ctx spec ready]
+  (let [t ((:now ctx))
+        res (-> (cell-error spec {:error :suite/not-ready
+                                  :hint (str "the suite's :suite/ready step did not answer ready"
+                                             (cond (:timed-out? ready) (str " within " (:timeout-s ready) " s")
+                                                   (:exit ready) (str " (exit " (:exit ready) ")")
+                                                   (:error ready) (str " (" (:error ready) ")")
+                                                   :else "")
+                                             "; no test ran")}
+                            t t nil)
+                (assoc :ready ready))]
+    (runs/write-result! (state-dir ctx) (dissoc res :output :runner-error))
+    res))
+
 
 (defn- unclaim!
   "Drop this matrix's claim on `run` and touch it (stacks/end-claim!, under
@@ -554,12 +584,22 @@
         before (when hook? (phase :before-suite nil))]
     (if (and before (r/err? (:result before)))
       [[] [before]]
-      (loop [gs groups results [] phases (if before [before] [])]
+      (loop [gs groups results [] phases (if before [before] []) readiness {}]
         (if-let [g (first gs)]
-          (let [rs (mapv #(if (interrupted?) (interrupted-cell ctx %) (run-cell! ctx %)) g)
+          (let [sid0 (get-in (first g) [:cell :suite/id])
+                ;; the suite's readiness step, once, before its FIRST cell
+                ;; (its first variant group); later groups reuse the answer
+                readiness (if (or (contains? readiness sid0) (interrupted?))
+                            readiness
+                            (assoc readiness sid0 (ready! ctx (first g))))
+                ready (get readiness sid0)
+                rs (mapv #(cond (interrupted?) (interrupted-cell ctx %)
+                                (and ready (not (:ready? ready))) (not-ready-cell ctx % ready)
+                                :else (run-cell! ctx %))
+                         g)
                 sid (suite/cell-key (:cell (first g)))
                 between (when (and hook? (next gs) (not (interrupted?))) (phase :between-suites sid))]
-            (recur (rest gs) (into results rs) (cond-> phases between (conj between))))
+            (recur (rest gs) (into results rs) (cond-> phases between (conj between)) readiness))
           [results (cond-> phases (and hook? (not (interrupted?))) (conj (phase :after nil)))])))))
 
 (defn- on-run!

@@ -506,6 +506,20 @@
     [:suite/report-required? {:optional true} :boolean]
     ;; a skipped case fails the cell (the case stays :skipped in the report)
     [:suite/skip-fails? {:optional true} :boolean]
+    ;; readiness: a command run as a runner step (the suite's own runner: its
+    ;; image for a container suite, a host command in :suite/dir otherwise,
+    ;; with the runner's env) before the suite's FIRST cell, bounded by
+    ;; :suite/ready-timeout-s (default 300). Exit 0 is ready; anything else
+    ;; (a non-zero exit, a timeout, a runner that cannot start) is not ready:
+    ;; every cell of the suite is :error :suite/not-ready (could not run,
+    ;; exit 2) and no test command runs
+    [:suite/ready {:optional true} [:or [:string {:min 1}] [:vector {:min 1} [:string {:min 1}]]]]
+    [:suite/ready-timeout-s {:optional true} [:int {:min 1 :max 86400}]]
+    ;; opt-in: the runner exiting with this code means it could not run (its
+    ;; own wait found the stack not ready): :error :runner/not-ready, exit 2,
+    ;; even when a report exists. Without it exit 2 keeps its meaning (a
+    ;; report decides; no report is :runner/died)
+    [:suite/not-ready-exit {:optional true} [:int {:min 1 :max 255}]]
     ;; named env variants: each is a cell of its own (<suite>@<variant>), run
     ;; one after the other on the same stack. The variant env is set on the
     ;; suite RUNNER only (over :suite/env); the stack and its consumers are

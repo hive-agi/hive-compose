@@ -95,7 +95,7 @@
 
 (defn- run-suite! [world spec]
   (swap! world update :runs conj spec)
-  (let [{:keys [exit passed failed error raw scrub throws collect peak-mem output] :or {exit 0}} (script-of world spec)
+  (let [{:keys [exit passed failed error raw scrub throws collect peak-mem output runner timed-out?] :or {exit 0}} (script-of world spec)
         _ (when (and throws (not error)) (throw (if (instance? Throwable throws) throws (ex-info "stub runner threw" {}))))
         scrub-fn (fn [s] (reduce (fn [s [v r]] (clojure.string/replace s v r)) s scrub))
         t (:clock (swap! world update :clock + 10))
@@ -110,10 +110,10 @@
             (.mkdirs dir)
             (spit (java.io.File. dir "junit.xml")
                   (or raw (junit (get-in spec [:cell :suite/id]) (or passed 0) (or failed 0))))))
-        (r/ok (cond-> {:exit (if killed? 137 exit)
+        (r/ok (cond-> {:exit (cond timed-out? nil killed? 137 :else exit)
                        :started-at (- t 10) :finished-at t
                        :output (or output (if killed? ["Killed"] [(str "exit " exit)]))
-                       :timed-out? false
+                       :timed-out? (boolean timed-out?)
                        :cap (cond-> {:mode (if cap :docker :none)} cap (assoc :mem cap))}
                 killed? (assoc :oom (oom/finding (:test-id spec) cap :container 137))
                 scrub (assoc :scrub scrub-fn)))))))
