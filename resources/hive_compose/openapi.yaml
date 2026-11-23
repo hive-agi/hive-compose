@@ -1313,19 +1313,25 @@ paths:
         (or the live '
       description: 'run the suite x project matrix (:compose/suites): one stack for the union of what the cells
         need (or the live run named by run), each suite''s runner (a container on the projects'' view networks,
-        or a host command) with HIVE_RUN_ID, TRACEPARENT and BAGGAGE test.id, JUnit/TAP read from its reports dir;
-        a summary is written to <state>/runs/<run>/summary.edn; down when every cell passed, kept up for inspection
-        when one failed (the reaper TTL still applies). suites=X,Y and projects=A,B (default all); run (default
-        test<6 hex>); keep_up (keep a passing stack up); dry_run (plan and runner specs only, nothing starts); wait
-        (default true); variants=a,b (the :suite/variants to run, each a cell <suite>@<variant>, default all; every
-        selected suite that declares variants must declare each named one, else the call is refused; a suite without
-        variants runs once). The variant env is set on the suite RUNNER only: the stack and its consumers are NOT
-        restarted or re-env''d per variant, so a variant that toggles a service''s own flag tests nothing (follow-up
-        20261123122851-6e29b6f7); skip_fails (a skipped case fails its cell). exit 0 every cell passed, 1 a test
-        failed, 2 something could not run. A cell passes only when its runner exited 0 and its report parsed: an
-        unparsable report is could-not-run; a container suite, or one that declares :suite/reports-dir or :suite/report-format,
-        must leave a report with at least one case unless :suite/report-required? false. Every case is listed with
-        id, status and time; a could-not-run cell carries :reason and, when known, :service'
+        or a host command) with HIVE_RUN_ID, TRACEPARENT and BAGGAGE test.id, JUnit, TAP or go test -json (:suite/report-format
+        :go-test-json, files *.jsonl; a package that fails with no failed test is could-not-run, report/package-failed)
+        read from its reports dir; a summary is written to <state>/runs/<run>/summary.edn; down when every cell
+        passed, kept up for inspection when one failed (the reaper TTL still applies). suites=X,Y and projects=A,B
+        (default all); run (default test<6 hex>); keep_up (keep a passing stack up); dry_run (plan and runner specs
+        only, nothing starts); wait (default true); variants=a,b (the :suite/variants to run, each a cell <suite>@<variant>,
+        default all; every selected suite that declares variants must declare each named one, else the call is refused;
+        a suite without variants runs once). The variant env is set on the suite RUNNER only: the stack and its
+        consumers are NOT restarted or re-env''d per variant, so a variant that toggles a service''s own flag tests
+        nothing (follow-up 20261123122851-6e29b6f7); skip_fails (a skipped case fails its cell). exit 0 every cell
+        passed, 1 a test failed, 2 something could not run. A cell passes only when its runner exited 0 and its
+        report parsed: an unparsable report is could-not-run; a container suite, or one that declares :suite/reports-dir
+        or :suite/report-format, must leave a report with at least one case unless :suite/report-required? false.
+        A suite''s :suite/ready command runs once before its first cell (same runner and env, :suite/ready-timeout-s,
+        default 300); not ready: every cell of the suite is error suite/not-ready and no test runs. Exit 2 of a
+        runner is could-not-run only when it leaves no report, unless the suite opts in with :suite/not-ready-exit
+        n (exit n is then runner/not-ready, report or not). Every case is listed with id, status and time; a could-not-run
+        cell carries :reason and, when known, :service; a container cell carries runner {image id labels}, and the
+        answer runners {suite {image id labels}}'
       tags:
       - stacks
       x-hive-call-op: test
@@ -2639,6 +2645,7 @@ components:
       enum:
       - junit
       - tap
+      - go-test-json
       - auto
       x-source: generated
       x-malli: 'malli: hive-compose.schema/ReportFormat @ origin/staging'
@@ -3378,6 +3385,7 @@ components:
                   enum:
                   - junit
                   - tap
+                  - go-test-json
                   - auto
                 timeout-ms:
                   type: integer
@@ -3408,6 +3416,23 @@ components:
                   type: boolean
                 skip-fails?:
                   type: boolean
+                ready:
+                  anyOf:
+                  - type: string
+                    minLength: 1
+                  - type: array
+                    items:
+                      type: string
+                      minLength: 1
+                    minItems: 1
+                ready-timeout-s:
+                  type: integer
+                  minimum: 1
+                  maximum: 86400
+                not-ready-exit:
+                  type: integer
+                  minimum: 1
+                  maximum: 255
                 variants:
                   type: object
                   additionalProperties:
@@ -3655,6 +3680,7 @@ components:
             enum:
             - junit
             - tap
+            - go-test-json
             - auto
           timeout-ms:
             type: integer
@@ -3685,6 +3711,23 @@ components:
             type: boolean
           skip-fails?:
             type: boolean
+          ready:
+            anyOf:
+            - type: string
+              minLength: 1
+            - type: array
+              items:
+                type: string
+                minLength: 1
+              minItems: 1
+          ready-timeout-s:
+            type: integer
+            minimum: 1
+            maximum: 86400
+          not-ready-exit:
+            type: integer
+            minimum: 1
+            maximum: 255
           variants:
             type: object
             additionalProperties:
@@ -4112,10 +4155,13 @@ components:
       - compose/volume-removal-refused
       - report/malformed
       - report/none
+      - report/package-failed
       - report/unclearable
       - report/uncollectable
       - report/unreadable
+      - runner/not-ready
       - secrets/unknown-backend
+      - suite/not-ready
       - trace/bad-id
       - trace/bad-json
       - trace/http-error
@@ -5325,8 +5371,12 @@ components:
         <suite>@<variant>, variant; the variant env is set on the suite RUNNER only, the stack and its consumers
         are NOT restarted or re-env''d per variant; a suite without variants under a variants filter ran once and
         carries variant-note), each with status, reason when it did not pass (error: could not run, e.g. report/none,
-        report/empty, a runner category) and service when known, report cut to totals, every case {case/id case/status
-        case/time-s} and the failed cases with their texts; skip-fails?, stack-kept?, claimed-by, summary-file'
+        report/empty, report/package-failed (go test -json: a package failed with no failed test), suite/not-ready
+        (the suite''s :suite/ready step said no; no test ran), runner/not-ready (the runner exited with the suite''s
+        opt-in :suite/not-ready-exit), a runner category) and service when known, runner {image id labels} for a
+        container cell (the image it ran), report cut to totals, every case {case/id case/status case/time-s} and
+        the failed cases with their texts; runners {suite {image id labels}} (also in summary.edn), skip-fails?,
+        stack-kept?, claimed-by, summary-file'
       x-source: hand
     Req_help:
       type: object

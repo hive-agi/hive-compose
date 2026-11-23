@@ -211,7 +211,25 @@
       (conj (:image spec))
       (into (let [c (:command spec)] (cond (nil? c) [] (string? c) ["sh" "-c" c] :else c)))))
 
-(defn inspect-image-argv [image] ["docker" "image" "inspect" "--format" "{{.Id}}" image])
+(defn inspect-image-argv [image] ["docker" "image" "inspect" "--format" "{{json .}}" image])
+
+(defn image-facts
+  "{:image ref :id sha256:..? :labels {..}? :digests [..]? :created s?} of
+   image `ref` from the stdout of `inspect-image-argv` (one JSON object:
+   Id, RepoDigests, Created, Config.Labels); just {:image ref} when it is not
+   readable. What the run record says the suite ran with."
+  [ref stdout]
+  (let [m (try (json/read-str (str/trim (str stdout))) (catch Exception _unreadable-inspect nil))
+        m (if (sequential? m) (first m) m)]
+    (if-not (map? m)
+      {:image ref}
+      (let [labels (get-in m ["Config" "Labels"])
+            digests (get m "RepoDigests")]
+        (cond-> {:image ref}
+          (string? (get m "Id")) (assoc :id (get m "Id"))
+          (and (map? labels) (seq labels)) (assoc :labels (into (sorted-map) (map (fn [[k v]] [(str k) (str v)])) labels))
+          (seq digests) (assoc :digests (vec (map str digests)))
+          (string? (get m "Created")) (assoc :created (get m "Created")))))))
 (defn pull-argv [image] ["docker" "pull" image])
 (defn connect-argv [network container] ["docker" "network" "connect" network container])
 (defn rm-argv [container] ["docker" "rm" "-f" container])
@@ -233,14 +251,21 @@
           (r/ok stdout)
           (r/err :compose/command-failed {:argv argv :exit exit :stderr (scrub (str stderr))}))))))
 
-(defn- ensure-image!
-  "Result<image>: `image` present locally, pulled when it is not, the pull
-   bounded by `pull-ms`, not by the run's own timeout."
-  [exec image pull-ms scrub]
+(defn- inspect-image [exec image]
   (let [have (exec (inspect-image-argv image) {:timeout-ms 60000})]
-    (if (and (r/ok? have) (zero? (get-in have [:ok :exit])))
-      (r/ok image)
-      (r/map-ok (step! exec (pull-argv image) {:timeout-ms pull-ms} scrub) (constantly image)))))
+    (when (and (r/ok? have) (zero? (get-in have [:ok :exit])))
+      (image-facts image (get-in have [:ok :stdout])))))
+
+(defn- ensure-image!
+  "Result<image-facts>: `image` present locally, pulled when it is not, the
+   pull bounded by `pull-ms`, not by the run's own timeout. The facts
+   (`image-facts`: id, labels) are read by the same inspect that checks the
+   image is there, again after a pull."
+  [exec image pull-ms scrub]
+  (if-let [facts (inspect-image exec image)]
+    (r/ok facts)
+    (r/map-ok (step! exec (pull-argv image) {:timeout-ms pull-ms} scrub)
+              (fn [_] (or (inspect-image exec image) {:image image})))))
 
 (defn- inspect [exec nm]
   (let [res (exec ["docker" "inspect" nm] {:timeout-ms 15000})]
@@ -257,12 +282,13 @@
     ;; pull, create or connect that fails or times out half way, or a throw,
     ;; still has its container removed
     (try
-      (let [prep (r/let-ok [_ (ensure-image! exec (:image spec) (or (:pull-timeout-ms spec) default-pull-timeout-ms) scrub)
+      (let [prep (r/let-ok [facts (ensure-image! exec (:image spec) (or (:pull-timeout-ms spec) default-pull-timeout-ms) scrub)
                             ;; a leftover of an interrupted run under this name: best effort
                             _ (do (exec (rm-argv nm) {:timeout-ms 60000}) (r/ok nil))
                             _ (step! exec (create-argv spec cs) (cond-> {} (seq resolved) (assoc :env resolved)) scrub)]
-                   (reduce (fn [acc n] (if (r/err? acc) (reduced acc) (step! exec (connect-argv n nm) {} scrub)))
-                           (r/ok nil) (:extra-networks spec)))]
+                   (r/map-ok (reduce (fn [acc n] (if (r/err? acc) (reduced acc) (step! exec (connect-argv n nm) {} scrub)))
+                                     (r/ok nil) (:extra-networks spec))
+                             (constantly facts)))]
         (if (r/err? prep)
           (assoc prep :exit nil :scrub scrub)
           (let [started (now)
@@ -279,6 +305,8 @@
                     exit (or (get-in info ["State" "ExitCode"]) (:exit out))]
                 (r/ok (cond-> (assoc out
                                      :exit (if (:timed-out? out) nil exit)
+                                     ;; what the run record says it ran with (F2)
+                                     :runner (:ok prep)
                                      :scrub scrub
                                      :started-at started
                                      :finished-at (now)

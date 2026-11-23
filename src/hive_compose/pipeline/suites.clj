@@ -389,6 +389,8 @@
                                       :reports-dir (:reports-dir spec))
                          (seq tail) (assoc :output (vec tail))
                          (:cap ok) (assoc :cap (:cap ok))
+                         ;; the runner image the cell ran (F2): {:image :id :labels ..}
+                         (map? (:runner ok)) (assoc :runner (:runner ok))
                          (:timed-out? ok) (assoc :timed-out? true)
                          (r/err? out) (assoc :runner-error (scrub-err (select-keys out kept-error-keys) sc redact?))
                          ;; could not run: the runner's own category is the reason
@@ -406,8 +408,6 @@
   (let [t ((:now ctx))]
     (cell-error spec {:error :compose/interrupted :hint "the call was cancelled; this cell never started"} t t nil)))
 
-;; ---------------------------------------------------------------------------
-;; test!
 (defn- ready!
   "{:ready? ..} (promote.suite/ready-outcome) of the readiness step of the
    suite of cell spec `spec` (`:suite/ready`), run through the suite runner
@@ -438,6 +438,8 @@
     (runs/write-result! (state-dir ctx) (dissoc res :output :runner-error))
     res))
 
+;; ---------------------------------------------------------------------------
+;; test!
 
 (defn- unclaim!
   "Drop this matrix's claim on `run` and touch it (stacks/end-claim!, under
@@ -530,6 +532,7 @@
                                         (assoc :variant-note "the suite declares no variants: it ran once, unfiltered"))
                                      results)
                         :stack-kept? kept?}
+                 (seq (suite/runner-images results)) (assoc :runners (suite/runner-images results))
                  (some? skip-fails?) (assoc :skip-fails? skip-fails?)
                  (seq phases) (assoc :data-phases (mapv #(-> % (dissoc :result) (assoc :ok? (r/ok? (:result %)))) phases))
                  (seq phase-errors) (assoc :data-errors phase-errors)

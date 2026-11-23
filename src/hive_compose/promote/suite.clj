@@ -694,6 +694,21 @@
        sort
        vec))
 
+(defn runner-images
+  "{suite-id {:image ref :id sha256:..? :labels {..}?}}: the runner image
+   each suite's cells ran (the `:runner` facts their results carry), keyed
+   by the suite id without its variant. A suite whose cells saw different
+   ids (the tag moved mid-matrix) is listed with every one under :ids."
+  [results]
+  (into (sorted-map)
+        (keep (fn [[sid rs]]
+                (let [facts (distinct (keep :runner rs))]
+                  (when (seq facts)
+                    [sid (cond-> (select-keys (first facts) [:image :id :labels])
+                           (< 1 (count (distinct (map :id facts))))
+                           (assoc :ids (vec (distinct (keep :id facts)))))]))))
+        (group-by #(first (str/split (str (:suite/id %)) #"@" 2)) results)))
+
 (def exit-codes
   "The exit code of a matrix, by its status: 0 every cell passed, 1 a test
    failed (and nothing could not run), 2 something could not run (infra, the

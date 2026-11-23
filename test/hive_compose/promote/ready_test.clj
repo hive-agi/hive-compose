@@ -76,3 +76,14 @@
   (is (= {:ready? false :exit 2} (suite/ready-outcome (r/ok {:exit 2}))))
   (is (= {:ready? false :timed-out? true} (suite/ready-outcome (r/ok {:exit nil :timed-out? true}))))
   (is (= {:ready? false :error :compose/runner-failed} (suite/ready-outcome (r/err :compose/runner-failed {})))))
+
+(deftest runner-images-per-suite
+  (is (= {"sync" {:image "x/sync:1" :id "sha256:aa" :labels {"git.sha" "abc"}}}
+         (suite/runner-images [{:suite/id "sync" :runner {:image "x/sync:1" :id "sha256:aa" :labels {"git.sha" "abc"}}}
+                               {:suite/id "sync@off" :runner {:image "x/sync:1" :id "sha256:aa" :labels {"git.sha" "abc"}}}
+                               {:suite/id "load"}])))
+  (is (= ["sha256:aa" "sha256:bb"]
+         (get-in (suite/runner-images [{:suite/id "s" :runner {:image "i" :id "sha256:aa"}}
+                                       {:suite/id "s" :runner {:image "i" :id "sha256:bb"}}])
+                 ["s" :ids]))
+      "a tag that moved mid-matrix is visible"))

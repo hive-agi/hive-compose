@@ -348,6 +348,39 @@ the busiest container per service; `who` shows the reason as
 `{:service "worker" :cpu 80.0 :source :cpu}`. An engine that cannot read the
 load counts nothing, as before.
 
+## Test suites: reports, readiness, runner image
+
+`compose test` reads each cell's report as `:suite/report-format` says:
+`:junit` (`*.xml`), `:tap` (`*.tap`), `:go-test-json` (`*.jsonl`, the output
+of `go test -json ... > $HIVE_REPORTS_DIR/go.jsonl`) or `:auto` (detected per
+file). With `go test -json` every test that ended pass, fail or skip is a case
+`<package>/<Test>`, a subtest `TestA/sub` its own case; a failed test keeps the
+tail of its output as its message. A package that FAILS with no failed test
+(build failure, panic or timeout outside a test, a TestMain exit) is not a
+failed case: the cell could not run, `report/package-failed`, naming the
+package and its last lines. A stream cut short (a package with no final
+event, a test with `run` and no end) is `report/malformed`, never a pass.
+Lines that are not JSON (the go command's own stderr merged in) are tolerated.
+`:suite/skip-fails? true` makes a skipped case fail its cell (the call's
+`skip_fails` wins).
+
+A suite may declare a readiness step: `:suite/ready` (a command, run by the
+suite's own runner, its image or the host in `:suite/dir`, with the runner's
+env) runs once before the suite's first cell, bounded by
+`:suite/ready-timeout-s` (default 300). Exit 0 is ready; anything else means
+every cell of that suite is `:error` `suite/not-ready` (exit 2) and no test
+command runs. Exit 2 of a runner is could-not-run only when it leaves no
+report; a suite whose runner does its own waiting opts in with
+`:suite/not-ready-exit 2`: that exit is then `runner/not-ready` (exit 2) even
+when a report exists. Suites that do not opt in keep the old meaning.
+
+A container cell answers the image it ran, read by the same inspect that
+checks the image is present: `:runner {:image ref :id "sha256:.." :labels
+{..}}` on the cell (and in its `result.edn`), and `:runners {suite {:image :id
+:labels}}` on the answer and in `summary.edn`. Label the image with the
+commit it was built from (`org.opencontainers.image.revision`) and the run
+record says which sources were tested.
+
 ## Development
 
 ```sh

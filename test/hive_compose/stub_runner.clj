@@ -116,6 +116,7 @@
                        :timed-out? (boolean timed-out?)
                        :cap (cond-> {:mode (if cap :docker :none)} cap (assoc :mem cap))}
                 killed? (assoc :oom (oom/finding (:test-id spec) cap :container 137))
+                runner (assoc :runner runner)
                 scrub (assoc :scrub scrub-fn)))))))
 
 (defrecord StubSuiteRunner [world]

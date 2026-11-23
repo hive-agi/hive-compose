@@ -83,6 +83,18 @@
         (is (= [:error 2 :runner/not-ready] [(get-in res [:ok :status]) (get-in res [:ok :exit])
                                              (get-in res [:ok :cells 0 :reason])]))))))
 
+(deftest the-runner-image-is-on-the-cell-result-and-summary
+  (let [facts {:image "x/sync:local" :id "sha256:0123" :labels {"org.opencontainers.image.revision" "abc123"}}
+        c (ctx (update suite-defs "sync" dissoc :suite/variants) {"sync" {:exit 0 :passed 1 :runner facts}})
+        res (:ok (suites/test! c {:suites "sync"}))
+        cell (first (:cells res))]
+    (is (= facts (:runner cell)) "the cell answer")
+    (is (= {"sync" facts} (:runners res)) "the run answer, per suite")
+    (let [summary (edn/read-string (slurp (:summary-file res)))
+          result (edn/read-string (slurp (io/file (:reports-dir cell) ".." "result.edn")))]
+      (is (= {"sync" facts} (:runners summary)) "summary.edn has it per suite")
+      (is (= facts (:runner result)) "result.edn too"))))
+
 (deftest a-go-test-json-report-is-read-end-to-end
   (let [jsonl (slurp (io/resource "go-reports/go-test-e2e-sync.jsonl"))
         c (ctx (assoc-in suite-defs ["load" :suite/report-format] :go-test-json)
