@@ -8,6 +8,7 @@
             [hive-compose.adapter.cli :as cli]
             [hive-compose.addon :as addon]
             [hive-compose.api :as api]
+            [hive-compose.pipeline.build :as build]
             [hive-compose.stub :as stub]
             [hive-dsl.result :as r]))
 
@@ -126,7 +127,8 @@
              (let [cids (stub/container-ids e "dc")
                    ups (count (stub/ups e))
                    {:keys [res]} (call {"command" "build" "profile" "flow-payment"})]
-               (is (= [{:section "flow-payment" :services ["sisf-payment"]}] (:running-old-image res)))
+               (is (= [{:section "flow-payment" :agents [] :services ["sisf-payment"]}] (:running-old-image res)))
+               (is (re-find #"next up" (:note res)) "an up recreates them: the note says so")
                (is (= cids (stub/container-ids e "dc")) "no container recreated")
                (is (= ups (count (stub/ups e))))
                (is (empty? (stub/restarts e)))
@@ -167,9 +169,135 @@
                (stub/build-fails! e nil)
                (is (not (:error? (call {"command" "build" "target" "dc/sisf-payment"}))))))))
 
+;; ---------------------------------------------------------------------------
+;; review of PR #64: M1 (the guard sees a rebuilt image), M2, minors
+
+(def flow-b
+  ;; a second preset holding sisf-payment with the same inputs as flow-payment
+  (assoc flow-payment :profile/id "flow-b" :profile/services ["sisf-payment" "envoy"]))
+
+(deftest after-a-build-an-up-by-another-holder-is-refused-unless-allow-shared
+  (session [flow-payment flow-b]
+           (fn [{:keys [call e]}]
+             (is (not (:error? (call {"command" "up" "profile" "flow-payment" "agent" "ling-a"}))))
+             (call {"command" "claim" "profile" "flow-payment" "agent" "ling-a"})
+             (testing "before the build, equal inputs share freely"
+               (is (not (:error? (call {"command" "up" "profile" "flow-b"})))))
+             (call {"command" "down" "profile" "flow-b"})
+             (let [{:keys [res]} (call {"command" "build" "profile" "flow-payment"})]
+               (is (= ["sisf-payment"] (:changed res)))
+               (is (= ["ling-a"] (:agents (first (filter #(= "flow-payment" (:section %)) (:running-old-image res)))))))
+             (let [ups (count (stub/ups e))
+                   {:keys [res error?]} (call {"command" "up" "profile" "flow-b"})]
+               (is error? "a plain up would recreate sisf-payment under flow-payment")
+               (is (= "held-by-another-section" (:error res)))
+               (is (= "flow-payment" (get-in res [:holders 0 :section])))
+               (is (= ["ling-a"] (get-in res [:holders 0 :agents])))
+               (is (= "image-changed" (get-in res [:holders 0 :reason])))
+               (is (= "sisf-payment" (get-in res [:holders 0 :differs :image 0 :service])))
+               (is (= ups (count (stub/ups e))) "nothing was started"))
+             (let [{:keys [res error?]} (call {"command" "up" "profile" "flow-b" "allow_shared" true})]
+               (is (not error?) (pr-str res))
+               (is (= "image-changed" (get-in res [:shared-overridden 0 :reason])))))))
+
+(deftest the-sole-holder-ups-its-own-rebuilt-service
+  (session [flow-payment]
+           (fn [{:keys [call e]}]
+             (call {"command" "up" "profile" "flow-payment"})
+             (call {"command" "build" "profile" "flow-payment"})
+             (let [before (get (stub/container-ids e "dc") "sisf-payment")
+                   {:keys [res error?]} (call {"command" "up" "profile" "flow-payment"})]
+               (is (not error?) (pr-str res))
+               (is (not= before (get (stub/container-ids e "dc") "sisf-payment"))
+                   "compose recreated it with the new image")))))
+
+(deftest a-call-touching-nothing-shared-reads-no-image
+  (session [flow-payment]
+           (fn [{:keys [call e]}]
+             (call {"command" "up" "profile" "flow-payment"})
+             (is (not-any? #(#{:running-images :image-ids} (first %)) (stub/calls e))))))
+
+(deftest a-fully-cached-build-reports-no-old-image
+  (session [flow-payment]
+           (fn [{:keys [call e]}]
+             (call {"command" "up" "profile" "flow-payment"})
+             (call {"command" "build" "profile" "flow-payment"})
+             (stub/cached-builds! e true)
+             (let [{:keys [res]} (call {"command" "build" "profile" "flow-payment"})]
+               (is (= [] (:changed res)))
+               (is (= [] (:running-old-image res)))
+               (is (nil? (:note res)))))))
+
+(deftest an-isolated-run-section-never-builds
+  (let [res (build/build! {:engine (stub/engine {} {} {"dc" model}) :state (atom {:active {}})}
+                          (assoc flow-payment :profile/id "flow-payment@run1" :profile/run "run1")
+                          {})]
+    (is (= :compose/invalid-param (:error res)))
+    (is (= "profile" (:param res)))
+    (is (re-find #"isolated run never builds" (:hint res))))
+  (is (build/isolated? {:profile/override "/tmp/x.json"})))
+
+(deftest an-unreadable-secret-answers-as-itself
+  (let [e (stub/engine {} {} {"dc" model})
+        c {:engine e :state (atom {:active {}})}
+        p (assoc flow-payment :profile/id "x")]
+    (stub/build-error! e (r/err :compose/secret-unresolved {:var "GITEA_TOKEN" :ref "pass:Gitea/ci/token"
+                                                            :hint "unlock the store"}))
+    (let [res (build/build! c p {})]
+      (is (= :compose/secret-unresolved (:error res)) "not wrapped as build-failed")
+      (is (= "GITEA_TOKEN" (:var res)))
+      (is (= "unlock the store" (:hint res))))
+    (testing "any other engine error is a build failure carrying its cause"
+      (stub/build-error! e nil)
+      (stub/fail! e :build)
+      (let [res (build/build! c p {})]
+        (is (= :compose/build-failed (:error res)))
+        (is (= :stub/fault (:cause res)))))))
+
+(deftest status-lists-running-builds
+  (session []
+           (fn [{:keys [call e]}]
+             (let [entered (promise) gate (promise)]
+               (stub/on-call! e (fn [c] (when (= :build (first c)) (deliver entered true) @gate)))
+               (let [f (future (call {"command" "build" "target" "dc/sisf-payment"}))]
+                 (is (deref entered 10000 false))
+                 (is (= "dc/sisf-payment" (get-in (:res (call {"command" "status"})) [:builds :dc :section])))
+                 (deliver gate true)
+                 @f
+                 (stub/on-call! e nil)
+                 (is (nil? (:builds (:res (call {"command" "status"}))))))))))
+
+(deftest the-cli-folds-image-ids-and-running-images
+  (testing "docker images lines: refs normalised, absent and <none> left out"
+    (is (= {"dc-api" "sha256:aa" "postgres:16" "sha256:bb" "docker.io/library/redis" "sha256:cc"}
+           (cli/image-ids-of (str "dc-api:latest\tsha256:aa\n"
+                                  "postgres:16\tsha256:bb\n"
+                                  "redis:latest\tsha256:cc\n"
+                                  "<none>:<none>\tsha256:dd\n")
+                             ["dc-api" "postgres:16" "docker.io/library/redis" "nope:1"]))))
+  (testing "docker inspect rows: running containers only, by compose service label"
+    (let [rows (cli/parse-json-rows
+                (json/write-str [{"Id" "c1" "Image" "sha256:old"
+                                  "Config" {"Image" "dc-sisf-payment"
+                                            "Labels" {"com.docker.compose.service" "sisf-payment"}}
+                                  "State" {"Running" true}}
+                                 {"Id" "c2" "Image" "sha256:pg"
+                                  "Config" {"Image" "postgres:16"
+                                            "Labels" {"com.docker.compose.service" "postgres"}}
+                                  "State" {"Running" true}}
+                                 {"Id" "c3" "Image" "sha256:x"
+                                  "Config" {"Image" "dc-envoy" "Labels" {"com.docker.compose.service" "envoy"}}
+                                  "State" {"Running" false}}]))]
+      (is (= {"sisf-payment" {:id "sha256:old" :ref "dc-sisf-payment"}}
+             (cli/running-images rows ["sisf-payment" "envoy"])))))
+  (is (= ["docker" "ps" "-q" "--no-trunc" "--filter" "label=com.docker.compose.project=dc"
+          "--filter" "label=com.docker.compose.oneoff=False" "--filter" "status=running"]
+         (cli/running-ids-argv {:profile/id "x" :profile/dir "/w" :profile/project "dc"}))))
+
 (deftest the-api-maps-the-build-categories
   (is (= 502 (api/http-status (r/err :compose/build-failed {}))))
   (is (= 409 (api/http-status (r/err :compose/build-busy {}))))
+  (is (= 503 (api/http-status (r/err :compose/build-unsupported {}))))
   (is (contains? (get addon/command-params "build") "services"))
   (is (= #{"target" "profile" "services" "no_cache" "pull" "env"} (get addon/command-params "build"))))
 

@@ -101,7 +101,21 @@
      and :stderr (clipped to its tail); one past the timeout :shell/timeout.")
   (-image-ids [e refs]
     "Result<{ref id}>: the image id (sha256:..) each of image references
-     `refs` names now."))
+     `refs` names now. A reference naming no image is absent."))
+
+(defprotocol IRunningImages
+  "Optional engine capability: what image each running container of a
+   project was created from, so the ownership guard can tell that an `up`
+   would recreate a held service because its image was rebuilt since
+   (compose recreates a container whose image id changed, config or not).
+   With `IImageBuilder/-image-ids` it gives both sides of that comparison.
+   An engine without it: the guard cannot see a rebuilt image and says so."
+  (-running-images [e profile services]
+    "Result<{service {:id image-id :ref image-ref}}>: for each of `services`
+     with a RUNNING container in the profile's compose project (by label, no
+     compose file loaded), the image id the container was created from and
+     the image reference it was created with. A service with no running
+     container is absent."))
 
 (defprotocol ISwarm
   "The agents working beside the addon and the channel that reaches them."

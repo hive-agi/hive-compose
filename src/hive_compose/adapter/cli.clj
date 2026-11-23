@@ -778,10 +778,50 @@
       (cond-> pull? (conj "--pull"))
       (into services)))
 
-(defn image-ids-argv
-  "The id of each image reference of `refs`, one line each, in order."
-  [refs]
-  (into ["docker" "image" "inspect" "--format" "{{.Id}}"] refs))
+(def images-argv
+  "Every tagged image the daemon holds, one `<repository>:<tag>\\t<id>` line
+   each. One call answers any set of references, present or not: `docker
+   image inspect` of a reference not there yet (before a first build) fails
+   the whole call."
+  ["docker" "images" "--no-trunc" "--format" "{{.Repository}}:{{.Tag}}\t{{.ID}}"])
+
+(defn normal-ref
+  "Image reference `ref` as `docker images` lists it: the tag `latest` when it
+   names none, the docker.io/library/ (or docker.io/) prefix dropped. Pure."
+  [ref]
+  (let [r (str/replace (str ref) #"^docker\.io/(library/)?" "")
+        last-part (last (str/split r #"/"))]
+    (if (str/includes? last-part ":") r (str r ":latest"))))
+
+(defn image-ids-of
+  "{ref id} of `refs` in `images-argv` output `s`; a reference naming no
+   image is absent. Pure."
+  [s refs]
+  (let [by (into {} (for [line (lines s)
+                          :let [[ref id] (str/split line #"\t" 2)]
+                          :when (and (seq id) (not (str/includes? ref "<none>")))]
+                      [ref id]))]
+    (into {} (for [ref refs :let [id (get by (normal-ref ref))] :when id] [ref id]))))
+
+(defn running-ids-argv
+  "Full ids of the running containers of `p`'s compose project, by label
+   (one-off `compose run` containers left out). Loads no compose file."
+  [p]
+  ["docker" "ps" "-q" "--no-trunc" "--filter" (str "label=com.docker.compose.project=" (profile/project p))
+   "--filter" "label=com.docker.compose.oneoff=False" "--filter" "status=running"])
+
+(defn running-images
+  "{service {:id image-id :ref image-ref}} of `services` in `docker inspect`
+   rows: the image each running container was created from (`Image`) and the
+   reference it was created with (`Config.Image`). Pure."
+  [rows services]
+  (let [wanted (set services)]
+    (into (sorted-map)
+          (for [row rows
+                :let [svc (get-in row ["Config" "Labels" "com.docker.compose.service"])
+                      id (get row "Image")]
+                :when (and (wanted svc) (true? (get-in row ["State" "Running"])) (seq id))]
+            [svc {:id id :ref (get-in row ["Config" "Image"])}]))))
 
 (defn build-facts
   "{service {:build? bool :image ref}} of a `config --format json` document
@@ -806,8 +846,19 @@
   (-image-ids [{:keys [exec timeout-ms]} refs]
     (if (empty? refs)
       (r/ok {})
-      (r/map-ok (run-argv exec (image-ids-argv refs) timeout-ms)
-                #(zipmap refs (lines %))))))
+      (r/map-ok (run-argv exec images-argv timeout-ms)
+                #(image-ids-of % refs))))
+
+  port/IRunningImages
+  ;; By label, like -container-ids: ps -q, then one inspect of those ids.
+  (-running-images [{:keys [exec timeout-ms]} p services]
+    (if (empty? services)
+      (r/ok {})
+      (r/let-ok [ids (r/map-ok (run-argv exec (running-ids-argv p) timeout-ms) lines)]
+        (if (empty? ids)
+          (r/ok {})
+          (parsed (run-argv exec (inspect-argv ids) timeout-ms) :compose/unparseable
+                  #(running-images (parse-json-rows %) services)))))))
 
 (defn stack-dir
   "Where stack overrides are written: `stacks/` beside the state file, else

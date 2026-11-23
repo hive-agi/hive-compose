@@ -8,6 +8,7 @@
    service declares `build:`, :image the reference compose tags the build
    with (its `image:`, else `<compose project>-<service>`)."
   (:require [clojure.string :as str]
+            [hive-compose.promote.ownership :as ownership]
             [hive-compose.promote.plan :as plan]
             [hive-dsl.result :as r]))
 
@@ -52,18 +53,33 @@
                                        :message (str "declares no build: in the compose files: " (str/join ", " no-build))})
         :else (r/ok (vec (sort (distinct requested))))))))
 
+(defn changed-services
+  "Sorted services of `selected` whose image reference (BuildFacts `facts`)
+   names another id after the build than before (`before`, `after` {ref
+   id}). A reference with no id before (a first build) changed when it has
+   one after. A fully cached build changes nothing. Pure."
+  [facts selected before after]
+  (vec (sort (for [s selected
+                   :let [ref (get-in facts [s :image])
+                         a (get after ref)]
+                   :when (and a (not= a (get before ref)))]
+               s))))
+
 (defn running-old-image
-  "[{:section id :services [s]}] of the active entries of compose project
-   `project` (`active` {id Active}) whose footprint holds any of `built`:
-   their containers keep the image they were created from until recreated.
-   By section id. Pure."
-  [active project built]
-  (let [wanted (set built)]
+  "[{:section id :agents [id] :services [s]}] of the active entries of
+   compose project `project` (`active` {id Active}) whose footprint holds
+   any of `changed` (services whose image a build replaced): their
+   containers run the old image, and the next up of any of them recreates
+   those services. :agents are the agents owning the section
+   (`ownership/agents-of`), so the builder knows whom that disturbs. By
+   section id. Pure."
+  [active project changed]
+  (let [wanted (set changed)]
     (vec (for [[id a] (sort-by key active)
                :when (= project (:project a))
                :let [held (vec (sort (filter wanted (plan/footprint a))))]
                :when (seq held)]
-           {:section id :services held}))))
+           {:section id :agents (ownership/agents-of a) :services held}))))
 
 (defn tail-lines
   "The last `n` non-blank lines of `text`."

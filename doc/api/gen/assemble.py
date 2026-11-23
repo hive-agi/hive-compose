@@ -111,10 +111,12 @@ components["StepReport"] = obj({"id": ref("ProfileId"), "project": S, "action": 
     ["id", "project", "action", "services"], desc="plan Release step + ops/step-report")
 guard = {"orphans-overridden": arr(obj({"pid": I, "name": S, "holds": {"type": "object"}})),
          "orphan-check": obj({"error": S, "message": S, "category": S}),
-         "shared-overridden": arr(obj({"section": S, "agents": arr(S), "services": arr(S), "reason": {"enum": ["recreate", "config-differs"]},
+         "shared-overridden": arr(obj({"section": S, "agents": arr(S), "services": arr(S), "reason": {"enum": ["recreate", "config-differs", "image-changed"]},
                                        "outcome": {"type": "object", "description": "per shared service what the engine did, from container ids before and after the call", "additionalProperties": {"enum": ["recreated", "kept", "created", "absent"]}},
                                        "outcome-unknown": B})),
          "ownership-check": obj({"error": S, "message": S, "category": S}),
+         "image-check": obj({"checked?": B, "reason": S, "error": {"type": "object"}},
+                            desc="the guard could not compare the running image ids of services another live section holds with the ids their tags name now, so an image rebuilt since was not seen"),
          "holder-skipped": obj({"section": S, "dir": S, "reason": S},
                                desc="the section holding these services was not used: its dir no longer exists; the call ran from the project defaults")}
 components["UpResult"] = obj(dict({"profile": S, "project": S, "services": arr(S), "out": S, "needs": arr(S),
@@ -127,8 +129,9 @@ components["RestartResult"] = obj(dict({"profile": S, "project": S, "services": 
 components["BuildResult"] = obj(dict({"profile": S, "project": {"type": "string", "description": "the compose project name the images were built under: a tag is <project>-<service> unless the service sets image:"},
     "dir": {"type": "string", "description": "the project directory the build ran in (the holding section's for a held target)"},
     "built": arr(obj({"service": S, "image": S, "id": nullable(S)}, ["service", "image", "id"])),
-    "running-old-image": {"description": "active sections whose containers keep the image they were created from until recreated",
-                          **arr(obj({"section": S, "services": arr(S)}, ["section", "services"]))},
+    "changed": {"description": "the services whose image id this build replaced (a fully cached build changes none)", **arr(S)},
+    "running-old-image": {"description": "active sections holding a service whose image this build replaced: their containers run the old image, and the next up of any of them (also a claim start or a reaper re-up) recreates those services; an up by a section that is not their only holder is refused (held-by-another-section, reason image-changed) unless allow_shared",
+                          **arr(obj({"section": S, "agents": arr(S), "services": arr(S)}, ["section", "agents", "services"]))},
     "duration-ms": I, "note": S, "image-ids-error": {"type": "object"},
     "holder-skipped": guard["holder-skipped"]}),
     ["profile", "project", "built", "running-old-image", "duration-ms"],
@@ -161,6 +164,8 @@ components["ObserveReport"] = obj({"swarm": {"enum": ["ok", "absent", "off"]}, "
 components["StatusResult"] = obj({"ok?": B,
     "config": {"type": "object", "additionalProperties": obj({"compose-project": S, "ok?": B, "error": {"type": "object"}})},
     "current": nullable(S), "projects": arr(S), "profiles": arr(ref("StatusRow")), "problem": S,
+    "builds": {"type": "object", "description": "compose project -> the build running now {section services since}",
+               "additionalProperties": obj({"section": S, "services": arr(S), "since": I})},
     "last-pass": nullable(ref("ReaperPass"))}, ["ok?", "config", "projects", "profiles"], desc="ops/status + :last-pass")
 components["TargetsResult"] = arr(obj({"project": S, "always-on": arr(S), "profiles": arr(S)}, ["project", "always-on", "profiles"]))
 components["ProgramsResult"] = arr(obj({"project": S, "id": S, "dir": S, "with": arr(S), "running?": B, "kind": S,
@@ -242,7 +247,7 @@ responses = {
   "Forbidden": {"description": "compose/forbidden-origin: Host not a loopback name, or an Origin header from a web page", "content": {"application/json": {"schema": ref("ErrorEnvelope")}}},
   "UnsupportedMediaType": {"description": "compose/unsupported-media-type: a POST without Content-Type application/json", "content": {"application/json": {"schema": ref("ErrorEnvelope")}}},
   "Internal": {"description": "compose/dispatch-threw, compose/internal and any unmapped category (class and message only)", "content": {"application/json": {"schema": ref("ErrorEnvelope")}}},
-  "Unavailable": {"description": "compose/not-initialized (addon not active), compose/invalid-config", "content": {"application/json": {"schema": ref("ErrorEnvelope")}}},
+  "Unavailable": {"description": "compose/not-initialized (addon not active), compose/invalid-config, compose/build-unsupported (the engine cannot build images)", "content": {"application/json": {"schema": ref("ErrorEnvelope")}}},
 }
 
 paths = {}

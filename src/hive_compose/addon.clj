@@ -152,8 +152,6 @@
      :settings settings
      :state state
      :faults (atom {})
-     ;; {compose-project {:section :services :since}}: one build per project at a time
-     :builds (atom {})
      :toxiproxy (:compose/toxiproxy cfg)
      :now (or (:compose/now cfg) now-ms)
      :save! (or (:compose/save! cfg) (fn [_] (sync!)))
@@ -220,7 +218,7 @@
    "down" "remove a section's containers (never volumes), keeping what other sections need; :kept names those and :note says when nothing was removed. target|profile"
    "stop" "stop a section's containers, keeping what other sections need; :kept names those and :note says when nothing was stopped. target|profile"
    "restart" "restart a section's services in place even when other sections need them; recreate=true recreates the containers (never their depends_on), refused when another live section holds one of them unless allow_shared. A target runs from the section holding its services (its dir, files and env); a recreate's env is remembered by that WHOLE section, so its other services that read a var get it at their next up. target|profile; env; allow_orphans; allow_shared"
-   "build" "build a section's images with the section's effective compose inputs (the dir, files and env an up of it runs with; a target runs from the section holding its services) under its compose project name, so the tags are the ones the project's containers run (<project>-<service> or the service's image:), never <checkout-dir>-<service>. Creates, recreates and stops no container: :running-old-image names the active sections whose containers keep the old image until recreated (restart recreate=true). Builds of one compose project run one at a time (a second call is refused with build-busy). target|profile; services=a,b (default every service of the section's closure that declares build:; one not in the section is unknown-names, one with no build: invalid-param); no_cache; pull. Answers built [{service image id}], project, dir, duration-ms; a failed build is build-failed with the failing service and the last lines of the build output"
+   "build" "build a section's images with the section's effective compose inputs (the dir, files and env an up of it runs with; a target runs from the section holding its services) under its compose project name, so the tags are the ones the project's containers run (<project>-<service> or the service's image:), never <checkout-dir>-<service>. Creates, recreates and stops no container itself, but compose's up recreates a container whose image changed: the next up (also a claim start or a reaper re-up) of any section holding a rebuilt service recreates it with the new image. :running-old-image names those sections with their agents (only services whose image id the build changed); an up by a section that is not the only holder of such a service is refused (held-by-another-section, reason image-changed) unless allow_shared; a live isolated run that pinned the old id refuses new joins with image-changed. An isolated run's section never builds. Builds of one compose project run one at a time (a second call is refused with build-busy; status lists running builds). target|profile; services=a,b (default every service of the section's closure that declares build:; one not in the section is unknown-names, one with no build: invalid-param); no_cache; pull. Answers built [{service image id}], project, dir, duration-ms; a failed build is build-failed with the failing service and the last lines of the build output"
    "touch" "reset the idle clock. target|profile for one section; none for every active one; project to narrow"
    "ps" "what a section needs and which of it runs. target|profile"
    "logs" "last log lines of a section. target|profile; tail"
@@ -384,6 +382,8 @@
       :else
       (case command
         "status" (r/ok (cond-> (assoc (ops/status ctx) :last-pass (:last-pass @(:state a)))
+                         ;; a build outlives a caller's timeout: say what still runs
+                         (seq (build/running)) (assoc :builds (build/running))
                          (:api @(:state a)) (assoc :api (:api @(:state a)))))
         "targets" (ops/targets ctx)
         "programs" (ops/programs ctx)
@@ -482,21 +482,21 @@
                      "a section while it is claimed, agents work in its project or new nREPL connections reach it, "
                      "and stops it when nobody does: after its TTL, or the shorter orphan TTL once its last claim ended. "
                      "A WAVE claim (claim ttl_minutes=.. note=.., up to 8 h, owner may be a coordinator) holds until it ends or is released, even when its owner parks or leaves the swarm. "
-                     "BUILD: build target=<project/name>|profile=<id> [services=a,b] [no_cache] [pull] builds the section's images with its effective compose inputs under its compose project name (tags <project>-<service>, never <checkout-dir>-<service>); it recreates nothing and names the active sections still running the old image. "
+                     "BUILD: build target=<project/name>|profile=<id> [services=a,b] [no_cache] [pull] builds the section's images with its effective compose inputs under its compose project name (tags <project>-<service>, never <checkout-dir>-<service>); it recreates nothing itself, but the next up of a section holding a rebuilt service recreates it, so it names those sections and their agents, and an up by a non-sole holder of a rebuilt service is refused unless allow_shared. "
                      "STACKS: stack-up stack=<id> runs a stack of capability consumers (shared deps once, opt-outs private, "
                      "each consumer on its own view network, health-gated); stack-down, stack-status, plan; claim target=stack:<run>. "
                      "SUITES: test suites=X,Y projects=A,B runs the suite x project matrix on one union stack and answers per-cell verdicts from exit code and JUnit/TAP; a failed matrix stays up for inspection. "
                      "command=help lists every command with its params.")
    :inputSchema {:type "object"
                  :properties {"command" {:type "string" :enum commands}
-                              "target" {:type "string" :description "[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name, or a,b"}
-                              "profile" {:type "string" :description "[up|switch|down|stop|restart|touch|ps|logs] preset or active section id"}
+                              "target" {:type "string" :description "[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name, or a,b"}
+                              "profile" {:type "string" :description "[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id"}
                               "no_deps" {:type "boolean" :description "[up|switch] start only the named services, not their depends_on (which must already run)"}
                               "wait" {:type "boolean" :description "[up|switch|stack-up|test] wait until the started services are healthy (stack-up and test: default true)"}
                               "recreate" {:type "boolean" :description "[restart] recreate the containers (up --force-recreate --no-deps) instead of restarting them in place"}
                               "allow_orphans" {:type "boolean" :description "[up|switch|restart] go ahead although processes a dead docker daemon left running still hold the section's volumes or ports (refused by default, naming them)"}
                               "allow_shared" {:type "boolean" :description "[up|switch|restart] recreate a service another live section holds (refused by default, naming the holder section and its agents)"}
-                              "env" {:type "object" :description "[up|switch|restart|build] extra environment for compose interpolation, e.g. {\"HOST_GATEWAY_IP\": \"192.168.1.5\"}; a value {\"pass\": \"<store path>\"} is read from pass when the containers are created, and shown only as pass:<path>. The section remembers it for later up/restart/reaper passes (status call-env-keys); a null value (\"VAR\": null) forgets VAR (a no-op when not remembered); a reload that changes VAR's declared value forgets it too"}
+                              "env" {:type "object" :description "[up|switch|restart|build] extra environment for compose interpolation, e.g. {\"HOST_GATEWAY_IP\": \"192.168.1.5\"}; a value {\"pass\": \"<store path>\"} is read from pass when the containers are created (or, for build, when the build runs: a secret interpolated into a build arg stays in the image history), and shown only as pass:<path>. The section remembers it for later up/restart/reaper passes (status call-env-keys); a null value (\"VAR\": null) forgets VAR (a no-op when not remembered); a reload that changes VAR's declared value forgets it too"}
                               "services" {:type "string" :description "[build] the services to build, a,b (default every service of the section's closure that declares build:); each must be in the section and declare build:"}
                               "no_cache" {:type "boolean" :description "[build] build without the layer cache (--no-cache)"}
                               "pull" {:type "boolean" :description "[build] pull newer base images first (--pull)"}

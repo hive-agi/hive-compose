@@ -62,9 +62,22 @@
   (let [active {"flow-payment" {:project "dc" :services ["sisf-payment"] :needs ["postgres" "sisf-payment"]}
                 "dc/postgres" {:project "dc" :services ["postgres"]}
                 "other/x" {:project "other" :services ["sisf-payment"]}}]
-    (is (= [{:section "flow-payment" :services ["sisf-payment"]}]
+    (is (= [{:section "flow-payment" :agents [] :services ["sisf-payment"]}]
            (build/running-old-image active "dc" ["sisf-payment"])))
-    (is (= [] (build/running-old-image active "dc" ["sisf-sync"])))))
+    (is (= [] (build/running-old-image active "dc" ["sisf-sync"])))
+    (testing "each section names its agents"
+      (is (= ["ling-a"] (:agents (first (build/running-old-image
+                                         (assoc-in active ["flow-payment" :claims] {"ling-a" {:since 0 :seen 0}})
+                                         "dc" ["sisf-payment"]))))))))
+
+(deftest only-services-whose-image-id-changed-count
+  (let [f {"a" {:image "p-a"} "b" {:image "p-b"} "c" {:image "p-c"}}]
+    (is (= ["a" "c"] (build/changed-services f ["a" "b" "c"]
+                                             {"p-a" "sha256:1" "p-b" "sha256:2"}
+                                             {"p-a" "sha256:9" "p-b" "sha256:2" "p-c" "sha256:3"}))
+        "b fully cached; c a first build")
+    (is (= [] (build/changed-services f ["a"] {"p-a" "sha256:1"} {"p-a" "sha256:1"})))
+    (is (= [] (build/changed-services f ["a"] {} {})) "no id read: nothing claimed")))
 
 (deftest a-failure-names-the-failing-service-and-the-output-tail
   (let [out (str (apply str (for [i (range 40)] (str "#" i " step\n")))

@@ -85,22 +85,43 @@
                :when (seq held)]
            {:section id :agents (agents-of a) :services held :entry a}))))
 
+(defn image-changes
+  "[{:service :running :current}] of `services` whose running container was
+   created from an image id (`running`, {service id}) other than the one its
+   image reference names now (`current`, {service id}): compose's `up`
+   recreates such a container (its image changed, a build since), whatever
+   the config says. A service either map lacks is left out: nothing is known
+   about it. Sorted by service. Pure."
+  [services {:keys [running current]}]
+  (vec (for [s (sort (distinct services))
+             :let [a (get running s) b (get current s)]
+             :when (and a b (not= a b))]
+         {:service s :running a :current b})))
+
 (defn conflicts
   "[Conflict] of a call by section `self` (Profile `p`, compose project
    `project`) about to bring `services` up, or recreate them when
    `recreate?`, over `active` ({id Active}). A Conflict:
-   {:section holder-id :agents [id] :services [s] :reason :recreate|:config-differs
-    :differs {..}} (see `differences`). Empty when nothing held is touched.
-   Pure."
-  [{:keys [active self project p services recreate?]}]
+   {:section holder-id :agents [id] :services [s]
+    :reason :recreate|:config-differs|:image-changed :differs {..}} (see
+   `differences`). `images` ({:running {service id} :current {service id}},
+   optional) adds the held services whose running image is no longer the one
+   their tag names under :differs :image (`image-changes`): an up recreates
+   them too, so a holder of one is a conflict with reason :image-changed when
+   nothing else differs. Empty when nothing held is touched. Pure."
+  [{:keys [active self project p services recreate? images]}]
   (let [mine (inputs p)]
     (vec (for [{:keys [agents entry] :as h} (holders active self project services)
                ;; a holder adopted with assumed inputs: what it runs from is unknown
-               :let [differs (differences mine (when-not (= :assumed (:inputs entry)) (inputs (:profile entry))))]
+               :let [differs (differences mine (when-not (= :assumed (:inputs entry)) (inputs (:profile entry))))
+                     changed (image-changes (:services h) images)
+                     differs (cond-> differs (seq changed) (assoc :image changed))]
                :when (or recreate? (seq differs))]
            (cond-> (-> h
                        (dissoc :entry)
-                       (assoc :reason (if recreate? :recreate :config-differs)))
+                       (assoc :reason (cond recreate? :recreate
+                                            (seq (dissoc differs :image)) :config-differs
+                                            :else :image-changed)))
              (seq differs) (assoc :differs differs)
              (:orphaned-at entry) (assoc :orphaned? true)
              (empty? agents) (assoc :agents []))))))
@@ -174,5 +195,8 @@
                                                  (when (:dir differs) ["project dir"])
                                                  (when (:files differs) ["files"])
                                                  (when (seq (:env differs))
-                                                   [(str "env " (str/join " " (:env differs)))])))
+                                                   [(str "env " (str/join " " (:env differs)))])
+                                                 (when (seq (:image differs))
+                                                   [(str "image of " (str/join " " (map :service (:image differs)))
+                                                         " rebuilt since")])))
                           "), so up would recreate them"))))))
