@@ -19,7 +19,8 @@
      :compose/invalid-range, :compose/invalid-version (a provider's),
      :compose/unknown-consumer, :compose/conflicting-pins,
      :compose/no-provider, :compose/incompatible-version,
-     :compose/ambiguous-provider.
+     :compose/ambiguous-provider, :compose/exclusive-capability (a shared
+     need of an `:exclusive?` capability, see `exclusive-errors`).
 
    No IO and no host interop (portable Clojure, ready to become .cljc).
    Output is sorted and independent of input order."
@@ -302,11 +303,28 @@
       :else
       (let [[id p] (first common)] {:provider id :provide p}))))
 
+(defn exclusive-errors
+  "The law of `:exclusive?` (Provide): an instance of an exclusive capability
+   (registration state, e.g. one webhook URL) serves one consumer, ever. A
+   SHARED unit (`unit`: {:capability :share? :rows :choice}, the needs of
+   one capability resolved together) whose chosen provide is exclusive is
+   refused, whatever its number of consumers: a shared instance runs under
+   its provider's own compose project, which every other run and section of
+   that provider reaches too. Refused, never made private behind the
+   caller's back: [error] naming the capability, the provider and the
+   consumers that would share it, with the fix in `:hint`. nil otherwise."
+  [{:keys [capability share? rows choice]}]
+  (when (and share? (true? (get-in choice [:provide :exclusive?])))
+    [(unit-error :compose/exclusive-capability capability rows
+                 :provider (:provider choice)
+                 :hint (str "give each consumer its own instance: :share? false on its need of "
+                            capability " (:project/needs, :stack/needs or :suite/needs)"))]))
+
 (def ^:private error-rank
   "Which error group is reported first; unknown kinds last."
   (zipmap [:compose/unknown-consumer :compose/invalid-range :compose/invalid-version
            :compose/conflicting-pins :compose/no-provider :compose/incompatible-version
-           :compose/ambiguous-provider]
+           :compose/ambiguous-provider :compose/exclusive-capability]
           (range)))
 
 (defn- error-message
@@ -332,6 +350,11 @@
       :compose/ambiguous-provider
       (str capability " is provided by " (str/join ", " providers)
            "; pin one with :provider in the needs of " who)
+      :compose/exclusive-capability
+      (str capability " (provider " provider ") is :exclusive? (it keeps registration state, e.g. one"
+           " webhook URL): one instance never serves two consumers, and a shared one runs under "
+           provider "'s own compose project, which other runs reach too. Shared by " who
+           "; give each its own instance with :share? false on its need of " capability)
       (str (name error) " for " capability ", consumers " who))))
 
 (defn- merge-errors
@@ -391,7 +414,7 @@
                 (for [row (remove :share? rows)]
                   {:capability (:capability row) :share? false :rows [row]}))
          resolved (map #(assoc % :choice (resolve-unit projects (:capability %) (:rows %))) units)
-         errors (mapcat (comp :errors :choice) resolved)]
+         errors (mapcat #(or (:errors (:choice %)) (exclusive-errors %)) resolved)]
      (if (seq errors)
        (let [es (merge-errors errors)]
          (r/err (:error (first es)) (assoc (first es) :errors es)))

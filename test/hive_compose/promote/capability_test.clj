@@ -368,3 +368,79 @@
       (and (every? #(nil? (schema/explain schema/Project %)) (vals (:projects w)))
            (or (contains? r :error)
                (nil? (schema/explain schema/Resolution (:ok r))))))))
+
+;; ---------------------------------------------------------------------------
+;; :exclusive? (request 6): a capability with registration state is never shared
+
+(def sims
+  "One webhook-sim keeps ONE webhook URL: two payment services on it steal
+   each other's settlements."
+  {"sim" (project "sim" :project/provides {"bank-sim" {:service "webhook-sim" :version "1.0" :exclusive? true}})
+   "svc-pay-b" (project "svc-pay-b" :project/needs {"bank-sim" {}})
+   "svc-pay-a" (project "svc-pay-a" :project/needs {"bank-sim" {}})})
+
+(deftest an-exclusive-capability-is-never-shared
+  (testing "two consumers sharing it: refused, naming both, the provider and the fix"
+    (let [r (cap/resolve-needs sims {"svc-pay-b" {"bank-sim" {}} "svc-pay-a" {"bank-sim" {}}})]
+      (is (= :compose/exclusive-capability (:error r)))
+      (is (= "bank-sim" (:capability r)))
+      (is (= "sim" (:provider r)))
+      (is (= ["svc-pay-a" "svc-pay-b"] (:consumers r)))
+      (is (re-find #":share\? false" (:hint r)))
+      (is (re-find #"svc-pay-a, svc-pay-b" (:message r)))))
+  (testing "one consumer sharing it: still refused (a shared instance runs under the provider's project)"
+    (is (= :compose/exclusive-capability (:error (cap/resolve-needs sims {"svc-pay-b" {"bank-sim" {}}})))))
+  (testing "every consumer private: one instance each"
+    (let [res (ok (cap/resolve-needs sims {"svc-pay-b" {"bank-sim" {:share? false}} "svc-pay-a" {"bank-sim" {:share? false}}}
+                                     {:run "r1"}))]
+      (is (= {"svc-pay-a" {"bank-sim" "sim/bank-sim@svc-pay-a"} "svc-pay-b" {"bank-sim" "sim/bank-sim@svc-pay-b"}}
+             (:resolution/bindings res)))
+      (is (every? #(= 1 (count (:instance/consumers %))) (vals (:resolution/instances res))))))
+  (testing "one private and one shared: only the shared one is named"
+    (let [r (cap/resolve-needs sims {"svc-pay-b" {"bank-sim" {:share? false}} "svc-pay-a" {"bank-sim" {}}})]
+      (is (= ["svc-pay-a"] (:consumers r)))))
+  (testing "the key is part of the Provide schema; false shares as before"
+    (is (nil? (schema/explain schema/Provide {:service "s" :exclusive? true})))
+    (is (some? (schema/explain schema/Provide {:service "s" :exclusive? "yes"})))
+    (let [ps (assoc-in sims ["sim" :project/provides "bank-sim" :exclusive?] false)]
+      (is (= {"svc-pay-a" {"bank-sim" "sim/bank-sim"} "svc-pay-b" {"bank-sim" "sim/bank-sim"}}
+             (:resolution/bindings (ok (cap/resolve-needs ps {"svc-pay-b" {"bank-sim" {}} "svc-pay-a" {"bank-sim" {}}}))))))))
+
+(def gen-exclusive-world
+  "Like gen-friendly-world, with every capability's provider marked
+   :exclusive? at random."
+  (gen/let [w gen-friendly-world
+            flags (gen/vector gen/boolean (count caps))]
+    (let [excl (set (keep-indexed (fn [i f] (when f (caps i))) flags))]
+      (update w :projects
+              (fn [ps] (into {} (for [[id p] ps]
+                                  [id (cond-> p
+                                        (:project/provides p)
+                                        (update :project/provides
+                                                (fn [pv] (into {} (for [[c v] pv]
+                                                                    [c (cond-> v (excl c) (assoc :exclusive? true))])))))])))))))
+
+(defn- exclusive-cap? [w k]
+  (some #(get-in % [:project/provides k :exclusive?]) (vals (:projects w))))
+
+(defspec no-exclusive-instance-ever-serves-two-consumers 300
+  (prop/for-all [w gen-exclusive-world]
+    (let [r (resolve-world w)
+          {:resolution/keys [instances]} (:ok r)]
+      (if (contains? r :error)
+        (well-formed-error? r)
+        (every? (fn [inst]
+                  (or (not (exclusive-cap? w (:instance/capability inst)))
+                      (and (false? (:instance/share? inst))
+                           (= 1 (count (:instance/consumers inst))))))
+                (vals instances))))))
+
+(defspec a-shared-need-of-an-exclusive-capability-is-always-refused 300
+  (prop/for-all [w gen-exclusive-world]
+    (let [r (resolve-world w)
+          shared-excl (for [[c ns] (world-needs w) [k need] ns
+                            :when (and (:share? need true) (exclusive-cap? w k))]
+                        [c k])]
+      (if (and (seq shared-excl) (solvable? w))
+        (some #(= :compose/exclusive-capability (:error %)) (:errors r))
+        true))))

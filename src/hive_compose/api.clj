@@ -55,6 +55,14 @@
    :compose/invalid-resolution 400
    :compose/inconsistent-resolution 400
    :compose/unknown-consumer 400
+   ;; the capability resolver (promote.capability): the stack as declared
+   ;; cannot be resolved
+   :compose/conflicting-pins 400
+   :compose/no-provider 400
+   :compose/incompatible-version 400
+   :compose/ambiguous-provider 400
+   ;; a shared need of an :exclusive? capability (registration state)
+   :compose/exclusive-capability 400
    :compose/unknown-instance 400
    :compose/unknown-provider 400
    :compose/unknown-via 400
@@ -193,11 +201,13 @@
 (def ^:private category-forms
   "Where a Result category is written in source: the first arg of r/err,
    r/try-effect* and r/try-effect-throwable*, the category arg of read-edn
-   (boundary/files) and of parsed (adapter/cli), and a keyword assoc'd under
-   :error. One pattern per spelling, one capture group each."
+   (boundary/files), of parsed (adapter/cli) and of unit-error
+   (promote/capability), and a keyword assoc'd under :error. One pattern per spelling, one capture group each."
   [#"\((?:r/err|r/try-effect\*|r/try-effect-throwable\*)\s+:([a-z-]+/[a-z-]+)"
    #"\(read-edn\s+\S+\s+:([a-z-]+/[a-z-]+)"
    #":error\s+:([a-z-]+/[a-z-]+)"
+   ;; the capability resolver's errors (promote.capability/unit-error)
+   #"\(unit-error\s+:([a-z-]+/[a-z-]+)"
    #"\(parsed\s+\(run[^\n]*\n?\s*:([a-z-]+/[a-z-]+)"])
 
 (defn source-categories

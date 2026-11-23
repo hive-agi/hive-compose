@@ -276,6 +276,27 @@ the engine `recreated`, `kept`, `created` it or left it `absent`.
   `allow_shared=true` goes ahead and reports what it overrode. The decision is
   the pure `hive-compose.promote.ownership/conflicts`.
 
+## Exclusive capabilities (stacks)
+
+A capability with registration state, such as a payment simulator that keeps
+ONE webhook URL, must never serve two consumers: the last one to register
+would receive every settlement. Mark its provide `:exclusive? true`:
+
+```edn
+{"sim"     {:project/provides {"bank-sim" {:service "webhook-sim" :exclusive? true}}}
+ "svc-pay-b" {:project/needs {"bank-sim" {:share? false}}}
+ "svc-pay-a"  {:project/needs {"bank-sim" {:share? false}}}}
+```
+
+Every need of it must say `:share? false`, so each consumer gets a private
+instance (`sim/bank-sim@svc-pay-b`, `sim/bank-sim@svc-pay-a`). A shared need of it,
+even by one consumer (a shared instance runs under the provider's own compose
+project, which other runs and sections reach too), is refused by `plan`,
+`stack-up` and `test` (dry run included) before anything starts, with
+`compose/exclusive-capability` (HTTP 400) naming `:capability`, `:provider`,
+the `:consumers` that would share it and the fix in `:hint`. hive-compose
+never makes the need private on its own.
+
 ## Resource caps (stacks)
 
 A stack can be capped so one run never takes the host down. Every key is

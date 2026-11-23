@@ -252,7 +252,13 @@
    schemas, buckets) is passed in, so consumers of a shared instance do not
    cross-talk. `:port` is the container port the service answers on; a
    consumer needing the capability `:via :toxiproxy` needs it (hc-12, the
-   proxy's upstream is `<service>:<port>`)."
+   proxy's upstream is `<service>:<port>`).
+   `:exclusive?` true marks a capability with registration state (a
+   simulator that keeps ONE webhook URL): one instance of it never serves two
+   consumers. Every need of it must say `:share? false`, so each consumer
+   gets its own private instance; a shared need of it is refused with
+   :compose/exclusive-capability by `plan`, `stack-up` and `test`, never
+   silently made private."
   [:map
    [:service [:string {:min 1}]]
    [:version {:optional true} Version]
@@ -260,6 +266,7 @@
    [:tenancy {:optional true} [:map [:env [:string {:min 1}]]]]
    [:port {:optional true} [:int {:min 1 :max 65535}]]
    [:resources {:optional true} Resources]
+   [:exclusive? {:optional true} :boolean]
    [:description {:optional true} :string]])
 
 (def Need
