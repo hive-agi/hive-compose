@@ -460,12 +460,17 @@ paths:
       description: 'build a section''s images with the section''s effective compose inputs (the dir, files and env
         an up of it runs with; a target runs from the section holding its services) under its compose project name,
         so the tags are the ones the project''s containers run (<project>-<service> or the service''s image:), never
-        <checkout-dir>-<service>. Creates, recreates and stops no container: :running-old-image names the active
-        sections whose containers keep the old image until recreated (restart recreate=true). Builds of one compose
-        project run one at a time (a second call is refused with build-busy). target|profile; services=a,b (default
-        every service of the section''s closure that declares build:; one not in the section is unknown-names, one
-        with no build: invalid-param); no_cache; pull. Answers built [{service image id}], project, dir, duration-ms;
-        a failed build is build-failed with the failing service and the last lines of the build output'
+        <checkout-dir>-<service>. Creates, recreates and stops no container itself, but compose''s up recreates
+        a container whose image changed: the next up (also a claim start or a reaper re-up) of any section holding
+        a rebuilt service recreates it with the new image. :running-old-image names those sections with their agents
+        (only services whose image id the build changed); an up by a section that is not the only holder of such
+        a service is refused (held-by-another-section, reason image-changed) unless allow_shared; a live isolated
+        run that pinned the old id refuses new joins with image-changed. An isolated run''s section never builds.
+        Builds of one compose project run one at a time (a second call is refused with build-busy; status lists
+        running builds). target|profile; services=a,b (default every service of the section''s closure that declares
+        build:; one not in the section is unknown-names, one with no build: invalid-param); no_cache; pull. Answers
+        built [{service image id}], project, dir, duration-ms; a failed build is build-failed with the failing service
+        and the last lines of the build output'
       tags:
       - sections
       x-hive-call-op: build
@@ -3908,7 +3913,7 @@ components:
           description: '[nrepl] a file or directory: answers the shared nREPL that drives it'
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         run:
           type: string
           description: '[stack-up|stack-down|stack-status|plan|faults|why|test] the stack run id, ^[a-z0-9]{3,40}$
@@ -3934,7 +3939,8 @@ components:
           description: '[test] answer the matrix, the stack plan and every runner spec; start nothing'
         env:
           description: '[up|switch|restart|build] extra environment for compose interpolation, e.g. {"HOST_GATEWAY_IP":
-            "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created,
+            "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created (or,
+            for build, when the build runs: a secret interpolated into a build arg stays in the image history),
             and shown only as pass:<path>. The section remembers it for later up/restart/reaper passes (status call-env-keys);
             a null value ("VAR": null) forgets VAR (a no-op when not remembered); a reload that changes VAR''s declared
             value forgets it too'
@@ -3951,7 +3957,7 @@ components:
           description: '[up|switch] start only the named services, not their depends_on (which must already run)'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
         ttl_minutes:
           type: integer
@@ -4404,6 +4410,7 @@ components:
                 enum:
                 - recreate
                 - config-differs
+                - image-changed
               outcome:
                 type: object
                 description: per shared service what the engine did, from container ids before and after the call
@@ -4425,6 +4432,18 @@ components:
               type: string
             category:
               type: string
+          x-source: hand
+        image-check:
+          type: object
+          properties:
+            checked?:
+              type: boolean
+            reason:
+              type: string
+            error:
+              type: object
+          description: the guard could not compare the running image ids of services another live section holds
+            with the ids their tags name now, so an image rebuilt since was not seen
           x-source: hand
         holder-skipped:
           type: object
@@ -4514,6 +4533,7 @@ components:
                 enum:
                 - recreate
                 - config-differs
+                - image-changed
               outcome:
                 type: object
                 description: per shared service what the engine did, from container ids before and after the call
@@ -4535,6 +4555,18 @@ components:
               type: string
             category:
               type: string
+          x-source: hand
+        image-check:
+          type: object
+          properties:
+            checked?:
+              type: boolean
+            reason:
+              type: string
+            error:
+              type: object
+          description: the guard could not compare the running image ids of services another live section holds
+            with the ids their tags name now, so an image rebuilt since was not seen
           x-source: hand
         holder-skipped:
           type: object
@@ -4584,20 +4616,33 @@ components:
             - image
             - id
             x-source: hand
+        changed:
+          description: the services whose image id this build replaced (a fully cached build changes none)
+          type: array
+          items:
+            type: string
         running-old-image:
-          description: active sections whose containers keep the image they were created from until recreated
+          description: 'active sections holding a service whose image this build replaced: their containers run
+            the old image, and the next up of any of them (also a claim start or a reaper re-up) recreates those
+            services; an up by a section that is not their only holder is refused (held-by-another-section, reason
+            image-changed) unless allow_shared'
           type: array
           items:
             type: object
             properties:
               section:
                 type: string
+              agents:
+                type: array
+                items:
+                  type: string
               services:
                 type: array
                 items:
                   type: string
             required:
             - section
+            - agents
             - services
             x-source: hand
         duration-ms:
@@ -4930,6 +4975,21 @@ components:
             $ref: '#/components/schemas/StatusRow'
         problem:
           type: string
+        builds:
+          type: object
+          description: compose project -> the build running now {section services since}
+          additionalProperties:
+            type: object
+            properties:
+              section:
+                type: string
+              services:
+                type: array
+                items:
+                  type: string
+              since:
+                type: integer
+            x-source: hand
         last-pass:
           anyOf:
           - $ref: '#/components/schemas/ReaperPass'
@@ -5507,7 +5567,8 @@ components:
             the holder section and its agents)'
         env:
           description: '[up|switch|restart|build] extra environment for compose interpolation, e.g. {"HOST_GATEWAY_IP":
-            "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created,
+            "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created (or,
+            for build, when the build runs: a secret interpolated into a build arg stays in the image history),
             and shown only as pass:<path>. The section remembers it for later up/restart/reaper passes (status call-env-keys);
             a null value ("VAR": null) forgets VAR (a no-op when not remembered); a reload that changes VAR''s declared
             value forgets it too'
@@ -5521,10 +5582,10 @@ components:
           description: '[up|switch] start only the named services, not their depends_on (which must already run)'
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
         wait:
           type: boolean
@@ -5551,7 +5612,8 @@ components:
             the holder section and its agents)'
         env:
           description: '[up|switch|restart|build] extra environment for compose interpolation, e.g. {"HOST_GATEWAY_IP":
-            "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created,
+            "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created (or,
+            for build, when the build runs: a secret interpolated into a build arg stays in the image history),
             and shown only as pass:<path>. The section remembers it for later up/restart/reaper passes (status call-env-keys);
             a null value ("VAR": null) forgets VAR (a no-op when not remembered); a reload that changes VAR''s declared
             value forgets it too'
@@ -5565,10 +5627,10 @@ components:
           description: '[up|switch] start only the named services, not their depends_on (which must already run)'
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
         wait:
           type: boolean
@@ -5587,10 +5649,10 @@ components:
       properties:
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
       additionalProperties: false
       x-source: generated
@@ -5605,10 +5667,10 @@ components:
       properties:
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
       additionalProperties: false
       x-source: generated
@@ -5631,7 +5693,8 @@ components:
             the holder section and its agents)'
         env:
           description: '[up|switch|restart|build] extra environment for compose interpolation, e.g. {"HOST_GATEWAY_IP":
-            "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created,
+            "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created (or,
+            for build, when the build runs: a secret interpolated into a build arg stays in the image history),
             and shown only as pass:<path>. The section remembers it for later up/restart/reaper passes (status call-env-keys);
             a null value ("VAR": null) forgets VAR (a no-op when not remembered); a reload that changes VAR''s declared
             value forgets it too'
@@ -5642,14 +5705,14 @@ components:
             - type: 'null'
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         recreate:
           type: boolean
           description: '[restart] recreate the containers (up --force-recreate --no-deps) instead of restarting
             them in place'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
       additionalProperties: false
       x-source: generated
@@ -5664,7 +5727,8 @@ components:
       properties:
         env:
           description: '[up|switch|restart|build] extra environment for compose interpolation, e.g. {"HOST_GATEWAY_IP":
-            "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created,
+            "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created (or,
+            for build, when the build runs: a secret interpolated into a build arg stays in the image history),
             and shown only as pass:<path>. The section remembers it for later up/restart/reaper passes (status call-env-keys);
             a null value ("VAR": null) forgets VAR (a no-op when not remembered); a reload that changes VAR''s declared
             value forgets it too'
@@ -5678,7 +5742,7 @@ components:
           description: '[build] build without the layer cache (--no-cache)'
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         pull:
           type: boolean
           description: '[build] pull newer base images first (--pull)'
@@ -5688,7 +5752,7 @@ components:
             declares build:); each must be in the section and declare build:'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
       additionalProperties: false
       x-source: generated
@@ -5703,14 +5767,14 @@ components:
       properties:
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         project:
           type: string
           description: '[touch] with no target: only the sections of this project; [nrepl] only this project''s
             routes; [flaky] only runs against this project'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
       additionalProperties: false
       x-source: generated
@@ -5720,10 +5784,10 @@ components:
       properties:
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
       additionalProperties: false
       x-source: generated
@@ -5738,13 +5802,13 @@ components:
       properties:
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         tail:
           type: integer
           description: '[logs] lines per service (default 100)'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
       additionalProperties: false
       x-source: generated
@@ -5769,10 +5833,10 @@ components:
           description: '[claim] what the agent works on (required with ttl_minutes)'
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
         ttl_minutes:
           type: integer
@@ -5799,13 +5863,13 @@ components:
             (addon/agent-param)
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         stop:
           type: boolean
           description: '[release] stop the section now when no claim is left (what other sections need stays up)'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
       additionalProperties: false
       x-source: generated
@@ -6113,7 +6177,8 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorEnvelope'
     Unavailable:
-      description: compose/not-initialized (addon not active), compose/invalid-config
+      description: compose/not-initialized (addon not active), compose/invalid-config, compose/build-unsupported
+        (the engine cannot build images)
       content:
         application/json:
           schema:
