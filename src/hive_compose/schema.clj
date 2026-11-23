@@ -464,8 +464,12 @@
   [:map-of [:string {:min 1}] [:map [:image [:string {:min 1}]] [:digest [:string {:min 1}]]]])
 
 (def ReportFormat
-  "How a suite reports test cases: JUnit XML, TAP, or :auto (by extension)."
-  [:enum :junit :tap :auto])
+  "How a suite reports test cases: JUnit XML (.xml), TAP (.tap), `go test
+   -json` output (.jsonl: one case per test that ended pass, fail or skip,
+   subtests their own cases; a package that failed with no failed test is
+   could-not-run, :report/package-failed), or :auto (detected from each
+   file's content)."
+  [:enum :junit :tap :go-test-json :auto])
 
 (def VariantName
   "The name of a suite's env variant (`:suite/variants`): one plain id, as it

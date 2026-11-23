@@ -1,0 +1,13 @@
+{"ImportPath":"example.com/shop/cart [example.com/shop/cart.test]","Action":"build-output","Output":"# example.com/shop/cart [example.com/shop/cart.test]\n"}
+{"ImportPath":"example.com/shop/cart [example.com/shop/cart.test]","Action":"build-output","Output":"cart/cart_test.go:9:2: undefined: Totl\n"}
+{"ImportPath":"example.com/shop/cart [example.com/shop/cart.test]","Action":"build-fail"}
+{"Time":"2026-11-23T13:00:00.000000000-03:00","Action":"start","Package":"example.com/shop/cart"}
+{"Time":"2026-11-23T13:00:00.000100000-03:00","Action":"output","Package":"example.com/shop/cart","Output":"FAIL\texample.com/shop/cart [build failed]\n"}
+{"Time":"2026-11-23T13:00:00.000200000-03:00","Action":"fail","Package":"example.com/shop/cart","Elapsed":0,"FailedBuild":"example.com/shop/cart [example.com/shop/cart.test]"}
+{"Time":"2026-11-23T13:00:00.100000000-03:00","Action":"start","Package":"example.com/shop/orders"}
+{"Time":"2026-11-23T13:00:00.100100000-03:00","Action":"run","Package":"example.com/shop/orders","Test":"TestPlace"}
+{"Time":"2026-11-23T13:00:00.100200000-03:00","Action":"output","Package":"example.com/shop/orders","Test":"TestPlace","Output":"=== RUN   TestPlace\n"}
+{"Time":"2026-11-23T13:00:00.100300000-03:00","Action":"output","Package":"example.com/shop/orders","Test":"TestPlace","Output":"--- PASS: TestPlace (0.00s)\n"}
+{"Time":"2026-11-23T13:00:00.100400000-03:00","Action":"pass","Package":"example.com/shop/orders","Test":"TestPlace","Elapsed":0}
+{"Time":"2026-11-23T13:00:00.100500000-03:00","Action":"output","Package":"example.com/shop/orders","Output":"ok  \texample.com/shop/orders\t0.004s\n"}
+{"Time":"2026-11-23T13:00:00.100600000-03:00","Action":"pass","Package":"example.com/shop/orders","Elapsed":0.004}

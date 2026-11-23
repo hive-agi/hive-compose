@@ -1,10 +1,10 @@
 (ns hive-compose.promote.report
   "Pure: test reports folded into one shape, whatever wrote them.
 
-   A suite runner, in any language, leaves JUnit XML or TAP behind. Both fold
-   into a Report:
+   A suite runner, in any language, leaves JUnit XML, TAP or `go test -json`
+   behind. Each folds into a Report:
 
-     {:report/format :junit | :tap | :mixed
+     {:report/format :junit | :tap | :go-test-json | :mixed
       :report/cases  [{:case/id :case/name :case/classname :case/status
                        :case/time-s :case/message :case/output}]
       :report/totals {:passed n :failed n :error n :skipped n}}
@@ -13,7 +13,8 @@
    (`hive-compose.boundary.report` owns the XML parser and the files); TAP as
    text. Every entry point answers a hive-dsl Result: what cannot be read is
    `:report/malformed`."
-  (:require [clojure.string :as str]
+  (:require [clojure.data.json :as json]
+            [clojure.string :as str]
             [hive-dsl.result :as r]
             [malli.core :as m]))
 
@@ -49,7 +50,7 @@
 (def Report
   "Kept local: hive-compose.schema belongs to the stack value objects."
   [:map
-   [:report/format [:enum :junit :tap :mixed]]
+   [:report/format [:enum :junit :tap :go-test-json :mixed]]
    [:report/cases [:vector Case]]
    [:report/totals Totals]
    [:report/bail-out {:optional true} :string]
@@ -485,19 +486,194 @@
         (malformed :tap/too-deep)))))
 
 ;; ---------------------------------------------------------------------------
+;; go test -json (test2json): text -> Report
+;; ---------------------------------------------------------------------------
+
+;; What go writes, read from test2json and a real `go test -json -count=1 -p 1
+;; ./...` pass (its shape, synthetic, in test/resources/go-reports/):
+;; - one JSON object per line: Time Action Package Test Elapsed Output
+;;   (OutputType since go 1.24: frame | error | error-continue). Actions:
+;;   start run pause cont pass fail skip output bench; go 1.24 adds
+;;   build-output and build-fail (keyed by ImportPath), and the package fail
+;;   of a build failure carries FailedBuild.
+;; - every package ends with ONE event without Test: pass (`ok pkg`), fail
+;;   (`FAIL pkg`) or skip (`? pkg [no test files]`). A package fail FOLLOWS a
+;;   failed test of its own when a test said no (a real pass: `--- FAIL:
+;;   TestX`, then `FAIL\tpkg\t95.140s` and the package fail); with NO
+;;   failed test it is the binary that failed: a build
+;;   failure, a panic or timeout outside a test, a TestMain exit.
+;; - test2json turns every byte the TEST BINARY writes, stdout and stderr,
+;;   into output events, so stdout of `go test -json` is JSON only. Non-JSON
+;;   lines come from the go COMMAND's own stderr when a runner merges it in
+;;   (`2>&1`): `go: downloading ..`, and before go 1.24 the compiler errors of
+;;   a build failure (`# pkg` then `file.go:3:1: ..`). Such a line (one not
+;;   starting with `{`) is tolerated and kept as stray output, shown in a
+;;   package failure's message; a line starting with `{` that is not a JSON
+;;   object is a write cut short: `:report/malformed`.
+
+(def max-go-message
+  "Characters of a failed or skipped test's output kept as its message (the
+   tail: go prints the assertion and the `--- FAIL` line last)."
+  8000)
+
+(def ^:private max-go-lines
+  "Output lines kept per test or package (the last ones)."
+  400)
+
+(defn- conj-capped [v x]
+  (let [v (conj (or v []) x)]
+    (if (> (count v) max-go-lines) (subvec v (- (count v) max-go-lines)) v)))
+
+(defn- go-event
+  "[:event map] | [:stray line] | [:bad reason] of one non-blank `line`."
+  [line]
+  (if-not (str/starts-with? (str/triml line) "{")
+    [:stray line]
+    (let [v (try (json/read-str line) (catch Exception _not-json ::bad))]
+      (if (and (map? v) (string? (get v "Action")))
+        [:event v]
+        [:bad (if (= ::bad v) :go/bad-json :go/not-an-event)]))))
+
+(defn- fold-go-event
+  "The fold state `st` after event `e`."
+  [st e]
+  (let [action (get e "Action")
+        pkg (str (get e "Package" ""))
+        test (get e "Test")
+        out (get e "Output")
+        k [pkg test]
+        st (if (and (not test) (contains? #{"start" "output" "pass" "fail" "skip"} action))
+             (update-in st [:pkgs pkg] #(or % {}))
+             st)]
+    (cond
+      (= "build-output" action)
+      (update-in st [:builds (str (get e "ImportPath"))] conj-capped (str out))
+
+      (and test (not (contains? (:tests st) k)) (not= "output" action))
+      (recur (-> st (assoc-in [:tests k] {:order (count (:tests st))})
+                 (update-in [:pkgs pkg] #(or % {})))
+             e)
+
+      test
+      (case action
+        "output" (if (contains? (:tests st) k)
+                   (update-in st [:tests k :out] conj-capped (str out))
+                   (update-in st [:pkgs pkg :out] conj-capped (str out)))
+        ("pass" "fail" "skip") (update-in st [:tests k] assoc
+                                          :status ({"pass" :passed "fail" :failed "skip" :skipped} action)
+                                          :elapsed (get e "Elapsed"))
+        "bench" (assoc-in st [:tests k :benched?] true)
+        st)
+
+      :else
+      (case action
+        "output" (update-in st [:pkgs pkg :out] conj-capped (str out))
+        ("pass" "fail" "skip") (update-in st [:pkgs pkg] assoc
+                                          :terminal (keyword action)
+                                          :failed-build (get e "FailedBuild"))
+        st))))
+
+(defn- frame-line? [s]
+  (boolean (re-find #"^=== (?:RUN|PAUSE|CONT|NAME)\b" s)))
+
+(defn- tail-text
+  "The last `n` characters of the lines `ls` joined, nil when blank."
+  [ls n]
+  (let [s (str/trimr (apply str ls))]
+    (blank->nil (if (> (count s) n) (subs s (- (count s) n)) s))))
+
+(defn- go-case [[pkg test] {:keys [status elapsed out benched?]}]
+  (let [status (or status (when benched? :passed))]
+    {:case/id (if (str/blank? pkg) test (str pkg "/" test))
+     :case/name test
+     :case/classname (blank->nil pkg)
+     :case/status status
+     :case/time-s (when (number? elapsed) (double elapsed))
+     :case/message (when (#{:failed :skipped} status)
+                     (tail-text (remove frame-line? out) max-go-message))
+     :case/output nil}))
+
+(defn- unfinished? [t] (and (nil? (:status t)) (not (:benched? t))))
+
+(defn- package-failure
+  "Message of a package that failed with no failed test: its last lines, the
+   build output go 1.24 names under FailedBuild, the stray lines."
+  [st pkg {:keys [out failed-build]} unfinished]
+  (str "package " (if (str/blank? pkg) "(unnamed)" pkg) " failed with no failed test"
+       (when (seq unfinished) (str " (tests never finished: " (str/join ", " unfinished) ")"))
+       ": a build failure, a panic or timeout outside a test, or a TestMain exit\n"
+       (tail-text (concat (get-in st [:builds failed-build]) out (:stray st)) 2000)))
+
+(defn parse-go-test-json
+  "Result<Report> from `go test -json` text (see the notes above): one case
+   per (Package, Test) that ended pass, fail or skip, id `<Package>/<Test>`
+   (a subtest `TestA/sub` is a case of its own, its parent too, as go
+   reports both), a failed or skipped case's output (tail, bounded by
+   `max-go-message`) its message, Elapsed its time.
+   - A package that FAILED with no failed test of its own, or with a test
+     that never finished (a panic, a timeout): `:report/package-failed`,
+     could not run, naming the packages and their last output lines.
+   - A truncated stream (a package with no final pass/fail/skip, a test that
+     ran and never ended in a package that did not fail), a cut JSON line, or
+     no event at all: `:report/malformed`.
+   - Non-JSON lines (the go command's stderr merged in) are kept as stray
+     output, never a case."
+  [text]
+  (if-not (string? text)
+    (malformed :go/not-text)
+    (let [lines (keep-indexed (fn [i l] (when-not (str/blank? l) [(inc i) l]))
+                              (str/split-lines (str/replace-first text #"^\uFEFF" "")))
+          st (reduce (fn [st [n line]]
+                       (let [[kind x] (go-event line)]
+                         (case kind
+                           :stray (update st :stray conj-capped (str line "\n"))
+                           :bad (reduced (assoc st :bad {:reason x :line n}))
+                           :event (-> (fold-go-event st x) (update :events inc)))))
+                     {:tests {} :pkgs {} :builds {} :events 0}
+                     lines)
+          tests (sort-by (comp :order val) (:tests st))
+          by-pkg (group-by (comp first key) tests)
+          open-pkgs (sort (keep (fn [[p v]] (when (nil? (:terminal v)) p)) (:pkgs st)))
+          unfinished-in (fn [p] (vec (keep (fn [[[_ t] v]] (when (unfinished? v) t)) (get by-pkg p))))
+          cut-tests (sort (for [[p v] (:pkgs st) :when (not= :fail (:terminal v))
+                                t (unfinished-in p)]
+                            (if (str/blank? p) t (str p "/" t))))
+          failed-pkgs (sort (for [[p v] (:pkgs st)
+                                  :when (and (= :fail (:terminal v))
+                                             (or (seq (unfinished-in p))
+                                                 (not-any? #(= :failed (:status (val %))) (get by-pkg p))))]
+                              p))]
+      (cond
+        (:bad st) (malformed (get-in st [:bad :reason]) :line (get-in st [:bad :line]))
+        (zero? (:events st)) (malformed :go/no-events)
+        (seq open-pkgs) (malformed :go/unfinished-package :packages (vec open-pkgs))
+        (seq cut-tests) (malformed :go/unfinished-test :tests (vec cut-tests))
+        (seq failed-pkgs)
+        (r/err :report/package-failed
+               {:packages (vec failed-pkgs)
+                :totals (totals (map #(go-case (key %) (val %)) (remove (comp unfinished? val) tests)))
+                :message (str/join "\n" (for [p failed-pkgs]
+                                          (package-failure st p (get-in st [:pkgs p]) (unfinished-in p))))})
+        :else (r/ok (->report :go-test-json (map #(go-case (key %) (val %)) tests)))))))
+
+;; ---------------------------------------------------------------------------
 ;; Format, merge, query
 ;; ---------------------------------------------------------------------------
 
 (defn detect-format
-  "The format of report `content`: :junit for XML, :tap when a line is a TAP
-   version, plan or test point, nil otherwise. Each line is read as
-   `parse-tap` reads it, cut to `max-line` characters, so no line costs more
-   than a bounded, linear scan."
+  "The format of report `content`: :junit for XML, :go-test-json when its
+   first line starting with `{` is a JSON object holding an Action (a
+   test2json event), :tap when a line is a TAP version, plan or test point,
+   nil otherwise. Each line is read as `parse-tap` reads it, cut to
+   `max-line` characters, so no line costs more than a bounded, linear scan."
   [content]
   (when (string? content)
     (let [s (str/triml (str/replace-first content "\uFEFF" ""))]
       (cond
         (str/starts-with? s "<") :junit
+        (when-let [l (first (filter #(str/starts-with? (str/triml %) "{") (take 64 (capped-lines s))))]
+          (= :event (first (go-event l))))
+        :go-test-json
         (some #(let [l (str/trim %)]
                  (or (re-matches version-re l) (re-matches plan-re l) (re-matches test-re l)))
               (capped-lines s))

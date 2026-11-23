@@ -82,27 +82,30 @@
 
 (def formats
   "What a suite may declare as its report format (:suite/report-format)."
-  #{:auto :junit :tap})
+  #{:auto :junit :tap :go-test-json})
 
 (defn parse
-  "Result<Report> from report text. `format` is :junit, :tap or :auto (the
-   default), which detects it from the content. Never throws."
+  "Result<Report> from report text. `format` is :junit, :tap, :go-test-json
+   or :auto (the default), which detects it from the content. Never throws."
   ([s] (parse s :auto))
   ([s format]
    (try
      (case (if (= :auto format) (report/detect-format s) format)
        :junit (parse-junit s)
        :tap (report/parse-tap s)
+       :go-test-json (report/parse-go-test-json s)
        nil (report/malformed :format/unknown)
        (report/malformed :format/unsupported :format format))
      (catch StackOverflowError _
        (report/malformed :report/too-deep)))))
 
 (defn report-file?
-  "True for a file a runner leaves its report in: .xml or .tap."
+  "True for a file a runner leaves its report in: .xml, .tap or .jsonl
+   (`go test -json`; never .json, so a stray package.json is never read or
+   moved)."
   [f]
   (let [f (io/file f)]
-    (and (.isFile f) (re-find #"(?i)\.(xml|tap)$" (.getName f)))))
+    (and (.isFile f) (re-find #"(?i)\.(xml|tap|jsonl)$" (.getName f)))))
 
 (defn read-report
   "Result<Report> of the report file at `path` in `format` (default :auto),
@@ -160,7 +163,7 @@
 (def ^:private no-follow (into-array LinkOption [LinkOption/NOFOLLOW_LINKS]))
 
 (defn report-files
-  "The report files (.xml, .tap) under directory `dir`, sorted by path,
+  "The report files (.xml, .tap, .jsonl) under directory `dir`, sorted by path,
    walked WITHOUT following links: a symlinked directory is not entered and
    a symlinked file is not a report, so nothing outside `dir` is ever read,
    moved or touched through it. An absent `dir` holds none; a nil or blank
@@ -174,7 +177,7 @@
       (with-open [s (Files/walk root (make-array FileVisitOption 0))]
         (->> (iterator-seq (.iterator s))
              (filter (fn [^Path p] (and (Files/isRegularFile p no-follow)
-                                        (re-find #"(?i)\.(xml|tap)$" (str (.getFileName p))))))
+                                        (re-find #"(?i)\.(xml|tap|jsonl)$" (str (.getFileName p))))))
              (map #(.toFile ^Path %))
              (sort-by str)
              vec)))))
@@ -238,7 +241,7 @@
             {:moved 0 :left []} files)))
 
 (defn stash-reports!
-  "Result<{:dir :to :stashed n}>: every report file (.xml, .tap) under `dir`
+  "Result<{:dir :to :stashed n}>: every report file (.xml, .tap, .jsonl) under `dir`
    MOVED into directory `stash` (never deleted), so a runner's attempt is
    never read together with a previous one's. Only report files go, links are
    not followed (see `report-files`), nothing else in `dir` is touched. An

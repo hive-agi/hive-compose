@@ -613,7 +613,7 @@
       (and reason (not= :passed status)) (assoc :reason reason)
       (:skip-fails? policy) (assoc :skip-fails? true)
       rep (assoc :report rep)
-      (r/err? report) (assoc :report-error (select-keys report [:error :message :reason :dir]))
+      (r/err? report) (assoc :report-error (select-keys report [:error :message :reason :dir :packages :line]))
       started-at (assoc :started-at started-at)
       finished-at (assoc :finished-at finished-at)
       (and (number? started-at) (number? finished-at))

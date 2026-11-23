@@ -90,6 +90,9 @@
    :report/none 502
    :report/unclearable 502
    :report/uncollectable 502
+   ;; go test -json: a package failed with no failed test (build failure,
+   ;; panic, TestMain exit): the suite could not run
+   :report/package-failed 502
    ;; compose test (hc-8)
    :compose/unsafe-reports-dir 400
    :compose/project-not-in-run 400
