@@ -31,7 +31,7 @@
                       "ports" [{"target" 8080 "published" "18090" "protocol" "tcp"}]
                       "volumes" [{"type" "volume" "source" "go_cache" "target" "/c"}]}
                "worker" {"image" "busybox"}}
-   "volumes" {"pgdata" {"name" "dc_pgdata"} "go_cache" {"name" "dc_go_cache"} "ledger" {"name" "ledger-book"}
+   "volumes" {"pgdata" {"name" "dc_pgdata"} "go_cache" {"name" "dc_go_cache"} "ledger" {"name" "ledger-fixed"}
               "ext" {"name" "ext" "external" true}}})
 
 (defn- tmp-dir []
@@ -52,12 +52,12 @@
     {:e e :dir dir :clock clock
      :ctx {:engine e
            :settings {:compose/projects {"dc" {:project/id "dc" :project/dir dir :project/name "dc"}}
-                      :compose/profiles {"flow-payment" {:profile/id "flow-payment" :profile/dir dir :profile/project "dc"
+                      :compose/profiles {"checkout" {:profile/id "checkout" :profile/dir dir :profile/project "dc"
                                                           :profile/services ["web"]
                                                           :profile/compose-profiles ["e2e-test"]
                                                           :profile/env {"PAY_SRC" "/w/pay" "TOKEN" {:pass "x/y"}}
                                                           :profile/run-shared-volumes ["go_cache"]}
-                                         "flow-sync" {:profile/id "flow-sync" :profile/dir dir :profile/project "dc"
+                                         "sync-job" {:profile/id "sync-job" :profile/dir dir :profile/project "dc"
                                                       :profile/services ["worker" "postgres"]}}
                       :compose/default-ttl-minutes 60
                       :compose/default-idle-action :stop
@@ -70,27 +70,27 @@
 
 (deftest one-run-several-sections-one-project
   (let [{:keys [ctx e]} (world)
-        a (isolated/up! ctx (preset ctx "flow-payment") {:ports {:offset 1000}})
+        a (isolated/up! ctx (preset ctx "checkout") {:ports {:offset 1000}})
         rid (get-in a [:ok :run])
-        b (isolated/up! ctx (preset ctx "flow-sync") {:run rid})]
+        b (isolated/up! ctx (preset ctx "sync-job") {:run rid})]
     (is (r/ok? a) (pr-str a))
     (is (r/ok? b) (pr-str b))
     (is (= "dcabc123" rid))
-    (is (= #{"flow-payment@dcabc123" "flow-sync@dcabc123"} (set (keys (:active @(:state ctx))))))
+    (is (= #{"checkout@dcabc123" "sync-job@dcabc123"} (set (keys (:active @(:state ctx))))))
     (is (every? #(= "dc-dcabc123" (:project %)) (vals (:active @(:state ctx)))))
     (testing "the shared project is untouched"
       (is (= #{"postgres" "web"} (stub/running e "dc"))))
     (testing "native profiles ride on every compose call of the run's section (G2)"
-      (is (= ["e2e-test"] (get-in @(:state ctx) [:active "flow-payment@dcabc123" :profile :profile/compose-profiles]))))
+      (is (= ["e2e-test"] (get-in @(:state ctx) [:active "checkout@dcabc123" :profile :profile/compose-profiles]))))
     (testing "run env (G6)"
-      (let [env (get-in @(:state ctx) [:active "flow-sync@dcabc123" :profile :profile/env])]
+      (let [env (get-in @(:state ctx) [:active "sync-job@dcabc123" :profile :profile/env])]
         (is (= "dcabc123" (get env "HIVE_RUN")))
         (is (= "dc-dcabc123" (get env "HIVE_RUN_PROJECT")))
         (is (= "1000" (get env "HIVE_PORT_OFFSET")))
         (is (= "6434" (get env "HIVE_PORT_POSTGRES_5432")))
         (is (= "19090" (get env "HIVE_PORT_WEB_8080")))))
     (testing "the override: names reset, ports offset, image pinned by id, cache volume borrowed"
-      (let [text (slurp (get-in @(:state ctx) [:active "flow-payment@dcabc123" :profile :profile/override]))]
+      (let [text (slurp (get-in @(:state ctx) [:active "checkout@dcabc123" :profile :profile/override]))]
         (is (str/includes? text "\"container_name\": !reset null"))
         (is (str/includes? text "\"published\": \"6434\""))
         (is (str/includes? text "\"image\": \"sha256:aaa\""))
@@ -100,45 +100,45 @@
         (is (str/includes? text "\"hive.compose.run\": \"dcabc123\"") "B1: the run's volumes carry its ownership labels")
         (is (str/includes? text "\"driver\": !reset null") "B3: a borrowed volume resets its driver")))
     (testing "a second run keeps its own port policy"
-      (is (= :compose/invalid-param (:error (isolated/up! ctx (preset ctx "flow-sync") {:run rid :ports :strip})))))))
+      (is (= :compose/invalid-param (:error (isolated/up! ctx (preset ctx "sync-job") {:run rid :ports :strip})))))))
 
 (deftest image-pinning
   (let [{:keys [ctx e]} (world)
-        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])]
+        rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])]
     (is (= {"web" "sha256:aaa" "postgres" "sha256:pg"} (get-in @(:state ctx) [:runs rid :images]))
         "B2: every image of the section's closure (web + postgres), not worker (outside it)")
     (stub/images! e {"dc-web" "sha256:bbb"})
-    (let [x (isolated/up! ctx (preset ctx "flow-sync") {:run rid})]
+    (let [x (isolated/up! ctx (preset ctx "sync-job") {:run rid})]
       (is (= :compose/could-not-run (:error x)))
       (is (= {:reason :image-changed :service "web" :was "sha256:aaa" :now "sha256:bbb"}
              (select-keys x [:reason :service :was :now]))))
     (testing "a missing image is could-not-run, never a build"
       (let [{:keys [ctx]} (world)]
         (swap! (:world (:engine ctx)) assoc :images {})
-        (is (= :image-missing (:reason (isolated/up! ctx (preset ctx "flow-payment") {}))))))))
+        (is (= :image-missing (:reason (isolated/up! ctx (preset ctx "checkout") {}))))))))
 
 (deftest reserved-env-and-shared-volume-rules
   (let [{:keys [ctx]} (world)]
     (is (= :compose/invalid-param
-           (:error (isolated/up! ctx (update (preset ctx "flow-sync") :profile/env assoc "HIVE_PORT_X_1" "1") {}))))
+           (:error (isolated/up! ctx (update (preset ctx "sync-job") :profile/env assoc "HIVE_PORT_X_1" "1") {}))))
     (is (= :compose/invalid-param
-           (:error (isolated/up! ctx (preset ctx "flow-payment") {:shared-volumes ["pgdata"]})))
+           (:error (isolated/up! ctx (preset ctx "checkout") {:shared-volumes ["pgdata"]})))
         "a call may only narrow the preset's list")
-    (is (r/ok? (isolated/up! ctx (preset ctx "flow-payment") {:shared-volumes []})))))
+    (is (r/ok? (isolated/up! ctx (preset ctx "checkout") {:shared-volumes []})))))
 
 (deftest could-not-run-categories
   (let [{:keys [ctx e]} (world)]
     (swap! (:world e) assoc :up-stderr "Error response from daemon: Bind for 0.0.0.0:6434 failed: port is already allocated")
-    (let [x (isolated/up! ctx (preset ctx "flow-sync") {:ports {:offset 1000}})]
+    (let [x (isolated/up! ctx (preset ctx "sync-job") {:ports {:offset 1000}})]
       (is (= :compose/could-not-run (:error x)))
       (is (= :port-in-use (:reason x)))
       (is (= 6434 (:port x))))
     (swap! (:world e) assoc :version "2.20.1" :up-stderr nil)
-    (is (= :compose-too-old (:reason (isolated/up! ctx (preset ctx "flow-sync") {}))))))
+    (is (= :compose-too-old (:reason (isolated/up! ctx (preset ctx "sync-job") {}))))))
 
 (deftest dry-run-has-no-side-effect
   (let [{:keys [ctx e]} (world)
-        x (isolated/plan ctx (preset ctx "flow-payment") {:ports {:offset 1000}})]
+        x (isolated/plan ctx (preset ctx "checkout") {:ports {:offset 1000}})]
     (is (r/ok? x) (pr-str x))
     (is (= :ok (get-in x [:ok :admission :verdict])))
     (is (empty? (:active @(:state ctx))))
@@ -147,7 +147,7 @@
 
 (deftest down-keeps-volumes-unless-asked-and-never-touches-the-shared-project
   (let [{:keys [ctx e]} (world)
-        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])]
+        rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])]
     (is (contains? (stub/volumes e) "dc-dcabc123_pgdata"))
     (let [d (isolated/down-run! ctx rid false)]
       (is (r/ok? d) (pr-str d))
@@ -161,7 +161,7 @@
         (is (contains? (stub/volumes e) "dc_pgdata"))))
     (testing "explicit removal takes only the run's own volumes"
       (let [{:keys [ctx e]} (world)
-            rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])
+            rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])
             d (isolated/down-run! ctx rid true)]
         (is (= {:removed ["dc-dcabc123_pgdata"] :kept [] :not-removable []} (get-in d [:ok :volumes])))
         (is (contains? (stub/volumes e) "dc_pgdata") "the shared project's volume stays")
@@ -173,16 +173,16 @@
 
 (deftest the-reaper-marks-then-removes-after-the-grace-and-spares-a-claimed-run
   (let [{:keys [ctx e clock]} (world)
-        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])]
+        rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])]
     ;; a live claim (a wave claim included) keeps the section touched: the
     ;; usage pass (swarm/observe!) renews :last-touch while it is live
-    (swap! (:state ctx) assoc-in [:active "flow-payment@dcabc123" :claims "ling-1"] {:since 1000 :seen 1000})
+    (swap! (:state ctx) assoc-in [:active "checkout@dcabc123" :claims "ling-1"] {:since 1000 :seen 1000})
     (swap! clock + (* 120 60000))
-    (swap! (:state ctx) update-in [:active "flow-payment@dcabc123"] assoc :last-touch @clock)
+    (swap! (:state ctx) update-in [:active "checkout@dcabc123"] assoc :last-touch @clock)
     (let [pass (ops/reap! ctx)]
       (is (empty? (isolated/after-reap! ctx (:reaped pass) ok-roster)))
       (is (nil? (get-in @(:state ctx) [:runs rid :volumes-due-at])) "a claimed run is never marked"))
-    (swap! (:state ctx) update-in [:active "flow-payment@dcabc123"] dissoc :claims)
+    (swap! (:state ctx) update-in [:active "checkout@dcabc123"] dissoc :claims)
     (swap! clock + (* 120 60000))
     (let [pass (ops/reap! ctx)
           ended (isolated/after-reap! ctx (:reaped pass) ok-roster)]
@@ -202,7 +202,7 @@
         (is (contains? (stub/volumes e) "dc_pgdata"))))))
 
 (defn- reaped-run [ctx clock]
-  (let [rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])]
+  (let [rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])]
     (swap! clock + (* 120 60000))
     [rid (:reaped (ops/reap! ctx))]))
 
@@ -223,8 +223,8 @@
       (is (nil? (get-in @(:state ctx) [:runs rid :volumes-due-at])))))
   (testing "a claim that ended as :gone"
     (let [{:keys [ctx clock]} (world)
-          rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])
-          gone {:swarm :ok :agents 3 :expired [{:section (str "flow-payment@" rid) :agent "ling-9" :reason :gone}]}]
+          rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])
+          gone {:swarm :ok :agents 3 :expired [{:section (str "checkout@" rid) :agent "ling-9" :reason :gone}]}]
       (isolated/note-observed! ctx gone)
       (swap! clock + (* 120 60000))
       (let [row (first (isolated/after-reap! ctx (:reaped (ops/reap! ctx)) ok-roster))]
@@ -236,7 +236,7 @@
         [rid reaped] (reaped-run ctx clock)]
     (isolated/after-reap! ctx reaped ok-roster)
     (is (get-in @(:state ctx) [:runs rid :volumes-due-at]))
-    (let [x (isolated/up! ctx (preset ctx "flow-payment") {:run rid})]
+    (let [x (isolated/up! ctx (preset ctx "checkout") {:run rid})]
       (is (r/ok? x) (pr-str x)))
     (is (nil? (get-in @(:state ctx) [:runs rid :volumes-due-at])))
     (is (nil? (get-in @(:state ctx) [:runs rid :ended-at])))
@@ -246,7 +246,7 @@
   (let [{:keys [ctx clock]} (world)
         [rid reaped] (reaped-run ctx clock)]
     (isolated/after-reap! ctx reaped ok-roster)
-    (isolated/cancel-due! ctx (str "flow-payment@" rid))
+    (isolated/cancel-due! ctx (str "checkout@" rid))
     (is (nil? (get-in @(:state ctx) [:runs rid :volumes-due-at])))))
 
 (deftest b1-a-run-must-own-its-compose-project
@@ -255,11 +255,11 @@
     (swap! (:world e) assoc-in [:containers "dc-web-pg-1"]
            {:project "dc-web" :service "pg" :labels {"com.docker.compose.project" "dc-web"} :state "running"})
     (stub/volumes! e {"dc-web_pgdata" {:labels {"com.docker.compose.project" "dc-web" "com.docker.compose.volume" "pgdata"}}})
-    (let [x (isolated/up! ctx (preset ctx "flow-sync") {:run "web"})]
+    (let [x (isolated/up! ctx (preset ctx "sync-job") {:run "web"})]
       (is (= :compose/could-not-run (:error x)))
       (is (= :project-exists (:reason x)))
       (is (= {:containers 1 :volumes 1 :networks 0} (:found x))))
-    (is (= :project-exists (:reason (isolated/plan ctx (preset ctx "flow-sync") {:run "web"}))) "dry_run too")
+    (is (= :project-exists (:reason (isolated/plan ctx (preset ctx "sync-job") {:run "web"}))) "dry_run too")
     (is (not-any? #(= :up (first %)) (stub/calls e)) "nothing started")
     (testing "a hand-made record cannot aim the removal at the foreign volume"
       (swap! (:state ctx) assoc-in [:runs "web"] (assoc (iso/run-entry "dc" "web" :strip 1) :ended-at 2))
@@ -273,18 +273,18 @@
 
 (deftest m2-another-agents-claim-blocks-volume-removal
   (let [{:keys [ctx e]} (world)
-        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])]
-    (swap! (:state ctx) assoc-in [:active (str "flow-payment@" rid) :claims "ling-b"] {:since 1 :seen 1})
+        rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])]
+    (swap! (:state ctx) assoc-in [:active (str "checkout@" rid) :claims "ling-b"] {:since 1 :seen 1})
     (let [x (isolated/down-run! ctx rid true {:agent "ling-a"})]
       (is (= :compose/held-by-another-section (:error x)))
-      (is (= [{:section (str "flow-payment@" rid) :agents ["ling-b"]}] (:holders x))))
+      (is (= [{:section (str "checkout@" rid) :agents ["ling-b"]}] (:holders x))))
     (is (contains? (stub/volumes e) "dc-dcabc123_pgdata"))
     (testing "the caller's own claim does not block; allow_shared overrides"
       (is (r/ok? (isolated/down-run! ctx rid true {:agent "ling-b"}))))))
 
 (deftest m3-an-ended-record-cannot-remove-a-live-runs-volumes
   (let [{:keys [ctx e]} (world)
-        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])]
+        rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])]
     (swap! (:state ctx) assoc-in [:runs rid :ended-at] 5)
     (let [x (isolated/down-run! ctx rid true)]
       (is (= :compose/run-still-active (:error x)) (pr-str x)))
@@ -293,25 +293,25 @@
 (deftest m4-external-volumes-and-binds
   (let [{:keys [ctx e]} (world)]
     (stub/model! e "dc" (-> model
-                            (assoc-in ["volumes" "ledger"] {"name" "ledger-prod" "external" true})
+                            (assoc-in ["volumes" "ledger"] {"name" "ledger-shared" "external" true})
                             (update-in ["services" "worker" "volumes"] (fnil conj [])
                                        {"type" "volume" "source" "ledger" "target" "/l"})
                             (update-in ["services" "worker" "volumes"] conj
                                        {"type" "bind" "source" "/w/sync" "target" "/src" "read_only" true})))
-    (let [x (isolated/up! ctx (preset ctx "flow-sync") {})]
+    (let [x (isolated/up! ctx (preset ctx "sync-job") {})]
       (is (= :compose/fresh-external-volume (:error x)))
       (is (= ["ledger"] (:volumes x))))
-    (let [x (isolated/plan ctx (update (preset ctx "flow-sync") :profile/run-shared-volumes (fnil conj []) "ledger") {})]
+    (let [x (isolated/plan ctx (update (preset ctx "sync-job") :profile/run-shared-volumes (fnil conj []) "ledger") {})]
       (is (r/ok? x) (pr-str x))
       (is (= ["ledger"] (get-in x [:ok :volumes :external])))
       (is (= [{:service "worker" :source "/w/sync" :target "/src" :rw? false}] (get-in x [:ok :binds]))))))
 
 (deftest status-of-a-run
   (let [{:keys [ctx e]} (world)
-        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {:ports {:offset 1000}}) [:ok :run])
+        rid (get-in (isolated/up! ctx (preset ctx "checkout") {:ports {:offset 1000}}) [:ok :run])
         _ (stub/bindings! e "dc-dcabc123" {"postgres" {"5432" 6434} "web" {"8080" 19090}})
         row (first (:runs (isolated/status ctx)))
-        srow (first (filter #(= "flow-payment@dcabc123" (:id %)) (:profiles (ops/status ctx))))]
+        srow (first (filter #(= "checkout@dcabc123" (:id %)) (:profiles (ops/status ctx))))]
     (is (= {"postgres" {"5432" 6434} "web" {"8080" 19090}} (:ports row)))
     (is (= ["dc-dcabc123_pgdata"] (get-in row [:volumes :created])))
     (is (= ["dc_go_cache"] (get-in row [:volumes :shared])))
@@ -327,7 +327,7 @@
 
 (def gen-base
   "Bases, some with dashes, so <base>-<run> collides with <base'>-<run'>."
-  (gen/elements ["dc" "dc-x" "dc-xab" "sisf" "sisf-web" "a-b-c"]))
+  (gen/elements ["dc" "dc-x" "dc-xab" "shop" "shop-web" "a-b-c"]))
 
 (defn- volume
   "A volume of compose project `proj` with key `k`, carrying the run
@@ -427,9 +427,9 @@
   (let [{:keys [ctx e]} (world)
         a (hive-compose.addon/make-addon)]
     (swap! (:state a) assoc :ctx ctx :lifecycle :active)
-    (let [dry (hive-compose.addon/dispatch a "up" {"profile" "flow-sync" "isolated" true "dry_run" true
+    (let [dry (hive-compose.addon/dispatch a "up" {"profile" "sync-job" "isolated" true "dry_run" true
                                                    "ports" {"offset" 1000}})
-          up (hive-compose.addon/dispatch a "up" {"profile" "flow-sync" "isolated" true "ports" {"offset" 1000}})
+          up (hive-compose.addon/dispatch a "up" {"profile" "sync-job" "isolated" true "ports" {"offset" 1000}})
           rid (get-in up [:ok :run])
           st (hive-compose.addon/dispatch a "status" {})
           down (hive-compose.addon/dispatch a "down" {"run" rid})]
@@ -443,24 +443,24 @@
 
 (deftest b1-an-image-outside-the-closure-may-be-missing
   (let [{:keys [ctx e]} (world)]
-    ;; worker is not in flow-payment's closure (web + postgres); its image is absent
+    ;; worker is not in checkout's closure (web + postgres); its image is absent
     (stub/model! e "dc" (assoc-in model ["services" "worker"] {"build" {"context" "."}}))
-    (let [x (isolated/up! ctx (preset ctx "flow-payment") {})]
+    (let [x (isolated/up! ctx (preset ctx "checkout") {})]
       (is (r/ok? x) (pr-str x))
       (is (not (contains? (get-in @(:state ctx) [:runs (get-in x [:ok :run]) :images]) "worker"))))))
 
 (deftest b2-a-moved-tag-of-an-image-service-is-refused
   (let [{:keys [ctx e]} (world)
-        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])]
+        rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])]
     (stub/images! e {"postgres:16" "sha256:pg2"})
-    (let [x (isolated/up! ctx (preset ctx "flow-sync") {:run rid})]
+    (let [x (isolated/up! ctx (preset ctx "sync-job") {:run rid})]
       (is (= :image-changed (:reason x)) (pr-str x))
       (is (= "postgres" (:service x))))))
 
 (deftest m1-a-new-run-that-could-not-come-up-is-ended
   (let [{:keys [ctx e]} (world)]
     (swap! (:world e) assoc :up-stderr "Error response from daemon: Bind for 0.0.0.0:5434 failed: port is already allocated")
-    (let [x (isolated/up! ctx (preset ctx "flow-sync") {:ports :keep})
+    (let [x (isolated/up! ctx (preset ctx "sync-job") {:ports :keep})
           rid (:run x)]
       (is (= :compose/could-not-run (:error x)))
       (is (get-in @(:state ctx) [:runs rid :ended-at]) "ended, not leaked")
@@ -476,22 +476,22 @@
 
 (deftest m2-uncapped-services-are-assumed-not-free
   (let [{:keys [ctx]} (world)
-        x (isolated/plan ctx (preset ctx "flow-payment") {})]
+        x (isolated/plan ctx (preset ctx "checkout") {})]
     (is (= 2 (get-in x [:ok :admission :assumed-services])) (pr-str x))
     (is (= 256 (get-in x [:ok :admission :need-mb])))))
 
 (deftest m7-a-live-runs-ports-are-not-planned-twice
   (let [{:keys [ctx]} (world)]
-    (is (r/ok? (isolated/up! ctx (preset ctx "flow-sync") {:ports {:offset 1000}})))
+    (is (r/ok? (isolated/up! ctx (preset ctx "sync-job") {:ports {:offset 1000}})))
     (let [ctx2 (assoc ctx :rand-hex (constantly "def456"))
-          x (isolated/up! ctx2 (preset ctx2 "flow-sync") {:ports {:offset 1000}})]
+          x (isolated/up! ctx2 (preset ctx2 "sync-job") {:ports {:offset 1000}})]
       (is (= :compose/invalid-param (:error x)))
       (is (= [6434 19090] (map :host (:clashes x))) "every planned port of the live run clashes"))))
 
 (deftest m8-default-files-come-in-compose-pairs
   (let [{:keys [ctx dir]} (world)]
     (spit (io/file dir "compose.override.yaml") "services: {}\n")
-    (let [x (isolated/plan ctx (dissoc (preset ctx "flow-sync") :profile/files) {})]
+    (let [x (isolated/plan ctx (dissoc (preset ctx "sync-job") :profile/files) {})]
       (is (r/ok? x) (pr-str x))
       (is (= ["compose.yaml" "compose.override.yaml"] (get-in x [:ok :files]))))))
 
@@ -501,8 +501,8 @@
 
 (deftest a-wave-claim-keeps-a-run-past-its-ttl
   (let [{:keys [ctx e clock]} (world)
-        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])
-        sid (str "flow-payment@" rid)
+        rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])
+        sid (str "checkout@" rid)
         p (:ok (ops/lookup ctx sid))
         c (hive-compose.pipeline.swarm/claim! ctx p "coordinator:x" {:ttl-minutes 480 :note "gate"})]
     (is (r/ok? c) (pr-str c))
@@ -519,10 +519,10 @@
 
 (deftest the-up-answer-carries-the-pinned-images-and-a-declared-budget-wins
   (let [{:keys [ctx]} (world)
-        x (isolated/up! ctx (preset ctx "flow-payment") {})]
+        x (isolated/up! ctx (preset ctx "checkout") {})]
     (is (= {"web" "sha256:aaa" "postgres" "sha256:pg"} (get-in x [:ok :images])) "(A) the same map status answers"))
   (let [{:keys [ctx]} (world)
-        x (isolated/plan ctx (assoc (preset ctx "flow-payment") :profile/run-mem-mb 3072) {})]
+        x (isolated/plan ctx (assoc (preset ctx "checkout") :profile/run-mem-mb 3072) {})]
     (is (= 3072 (get-in x [:ok :admission :need-mb])) (pr-str x))
     (is (= 0 (get-in x [:ok :admission :assumed-services])) "(B) a declared figure assumes nothing")))
 
@@ -530,21 +530,21 @@
   ;; the stub interpolates HIVE_PORT_OFFSET into the model, as compose would
   ;; into PUBLIC_URL: two runs with different offsets still agree (G3)
   (let [{:keys [ctx]} (world)
-        a (get-in (isolated/plan ctx (preset ctx "flow-sync") {:ports {:offset 1000}}) [:ok :config-digest])
-        b (get-in (isolated/plan ctx (preset ctx "flow-sync") {:ports {:offset 2000}}) [:ok :config-digest])]
+        a (get-in (isolated/plan ctx (preset ctx "sync-job") {:ports {:offset 1000}}) [:ok :config-digest])
+        b (get-in (isolated/plan ctx (preset ctx "sync-job") {:ports {:offset 2000}}) [:ok :config-digest])]
     (is (string? a))
     (is (= a b))))
 
 (deftest a-run-section-and-the-shared-project-never-hold-each-other
   (let [{:keys [ctx]} (world)
-        _ (ops/up-profile! ctx (preset ctx "flow-payment"))
-        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])
+        _ (ops/up-profile! ctx (preset ctx "checkout"))
+        rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])
         active (:active @(:state ctx))
         holders (fn [self project] (hive-compose.promote.ownership/holders active self project ["web" "postgres"]))]
-    (is (r/ok? (ops/lookup ctx (str "flow-payment@" rid))))
-    (is (empty? (filter #(= (str "flow-payment@" rid) (:section %)) (holders "flow-payment" "dc")))
+    (is (r/ok? (ops/lookup ctx (str "checkout@" rid))))
+    (is (empty? (filter #(= (str "checkout@" rid) (:section %)) (holders "checkout" "dc")))
         "the run's section is no holder of the shared project's services")
-    (is (empty? (filter #(= "flow-payment" (:section %)) (holders (str "flow-payment@" rid) (str "dc-" rid))))
+    (is (empty? (filter #(= "checkout" (:section %)) (holders (str "checkout@" rid) (str "dc-" rid))))
         "the shared section is no holder of the run's services")))
 
 ;; ---------------------------------------------------------------------------
@@ -557,8 +557,8 @@
 
 (deftest r2-b1-reconcile-keeps-an-isolated-section-and-its-claim
   (let [{:keys [ctx e]} (world)
-        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])
-        sid (str "flow-payment@" rid)]
+        rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])
+        sid (str "checkout@" rid)]
     (swap! (:state ctx) assoc-in [:active sid :claims "x"] {:since 1 :seen 1 :until 999999999999 :note "gate"})
     (stop-containers! e (str "dc-" rid))
     (is (= [] (ops/reconcile! ctx)) "an isolated section is never forgotten by reconcile")
@@ -573,9 +573,9 @@
 
 (deftest r2-b1-a-run-that-had-a-section-is-orphan-ended-kept-and-unmarked
   (let [{:keys [ctx clock]} (world)
-        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])]
+        rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])]
     ;; its section is lost some other way (a hand-edited or merged state)
-    (swap! (:state ctx) update :active dissoc (str "flow-payment@" rid))
+    (swap! (:state ctx) update :active dissoc (str "checkout@" rid))
     (swap! clock + (* 61 60000))
     (let [row (first (isolated/end-orphans! ctx ok-roster))]
       (is (= :had-section (:volumes-kept-why row)))
@@ -586,8 +586,8 @@
   (let [{:keys [ctx e clock]} (world)
         a (hive-compose.addon/make-addon)
         _ (swap! (:state a) assoc :ctx ctx :lifecycle :active)
-        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])
-        sid (str "flow-payment@" rid)]
+        rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])
+        sid (str "checkout@" rid)]
     (swap! (:state ctx) assoc-in [:active sid :claims "x"] {:since 1 :seen 1 :until (+ @clock (* 8 60 60000)) :note "gate"})
     ;; the host restarts: the run's containers are stopped, the swarm lists nobody
     (stop-containers! e (str "dc-" rid))
@@ -607,7 +607,7 @@
           [rid reaped] (reaped-run ctx clock)]
       (isolated/after-reap! ctx reaped ok-roster)
       (is (get-in @(:state ctx) [:runs rid :volumes-due-at]) "marked")
-      (let [x (hive-compose.addon/dispatch a command {"profile" "flow-payment" "run" rid "agent" "ling-1"})]
+      (let [x (hive-compose.addon/dispatch a command {"profile" "checkout" "run" rid "agent" "ling-1"})]
         (is (r/ok? x) (str command " " (pr-str x)))
         (is (true? (get-in x [:ok :mark-cancelled])) command))
       (is (nil? (get-in @(:state ctx) [:runs rid :volumes-due-at])) (str command " cancels the mark")))))
@@ -635,7 +635,7 @@
           ctx (assoc ctx :swarm sw :settings (assoc (:settings ctx) :compose/swarm? true))
           a (hive-compose.addon/make-addon)
           _ (swap! (:state a) assoc :ctx ctx :lifecycle :active)
-          rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])]
+          rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])]
       (is (= :ok (get-in (hive-compose.addon/tick! a) [:observed :swarm])) "the roster is ok")
       (swap! clock + (* 6 60 60000))
       (let [pass (hive-compose.addon/tick! a)]
@@ -648,8 +648,8 @@
   (let [{:keys [ctx e clock]} (world)
         a (hive-compose.addon/make-addon)
         _ (swap! (:state a) assoc :ctx ctx :lifecycle :active)
-        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])
-        d (hive-compose.addon/dispatch a "down" {"profile" "flow-payment" "run" rid})]
+        rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])
+        d (hive-compose.addon/dispatch a "down" {"profile" "checkout" "run" rid})]
     (is (r/ok? d) (pr-str d))
     (is (get-in @(:state ctx) [:runs rid :ended-at]) "the run ends")
     (dotimes [_ 3]
@@ -665,7 +665,7 @@
   (let [{:keys [ctx e]} (world)
         a (hive-compose.addon/make-addon)
         _ (swap! (:state a) assoc :ctx ctx :lifecycle :active)
-        x (hive-compose.addon/dispatch a "up" {"profile" "flow-sync" "dry_run" true})]
+        x (hive-compose.addon/dispatch a "up" {"profile" "sync-job" "dry_run" true})]
     (is (= :compose/invalid-param (:error x)))
     (is (= "dry_run" (:param x)))
     (is (not-any? #(= :up (first %)) (stub/calls e)) "no real up")))
@@ -675,7 +675,7 @@
         rn (hive-compose.stub-runner/runner)
         _ (hive-compose.stub-runner/listen! rn 6434)
         ctx (assoc ctx :runner rn)
-        x (isolated/up! ctx (preset ctx "flow-sync") {:ports {:offset 1000}})]
+        x (isolated/up! ctx (preset ctx "sync-job") {:ports {:offset 1000}})]
     (is (= :compose/invalid-param (:error x)) (pr-str x))
     (is (= [{:host 6434 :service "postgres" :port "5432" :listening? true}] (:clashes x)))))
 
@@ -690,11 +690,11 @@
 (deftest r3-b1-a-run-ended-by-down-is-revived-with-its-volumes
   (let [{:keys [ctx e]} (world)
         a (addon-over ctx)
-        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])
+        rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])
         vol (str "dc-" rid "_pgdata")]
-    (is (r/ok? (hive-compose.addon/dispatch a "down" {"profile" "flow-payment" "run" rid})))
+    (is (r/ok? (hive-compose.addon/dispatch a "down" {"profile" "checkout" "run" rid})))
     (is (get-in @(:state ctx) [:runs rid :ended-at]))
-    (let [x (hive-compose.addon/dispatch a "up" {"profile" "flow-payment" "run" rid})]
+    (let [x (hive-compose.addon/dispatch a "up" {"profile" "checkout" "run" rid})]
       (is (r/ok? x) (pr-str x))
       (is (= rid (get-in x [:ok :run]))))
     (is (nil? (get-in @(:state ctx) [:runs rid :ended-at])) "the run is live again")
@@ -707,29 +707,29 @@
         a (addon-over ctx)
         [rid reaped] (reaped-run ctx clock)]
     (isolated/after-reap! ctx reaped ok-roster)
-    (is (true? (get-in (hive-compose.addon/dispatch a "claim" {"profile" "flow-payment" "run" rid "agent" "l"})
+    (is (true? (get-in (hive-compose.addon/dispatch a "claim" {"profile" "checkout" "run" rid "agent" "l"})
                        [:ok :mark-cancelled])))
-    (let [x (hive-compose.addon/dispatch a "up" {"profile" "flow-payment" "run" rid})]
+    (let [x (hive-compose.addon/dispatch a "up" {"profile" "checkout" "run" rid})]
       (is (r/ok? x) (pr-str x)))
-    (is (contains? (:active @(:state ctx)) (str "flow-payment@" rid)))))
+    (is (contains? (:active @(:state ctx)) (str "checkout@" rid)))))
 
 (deftest r3-b1-a-revival-refuses-a-foreign-volume-in-the-project
   (let [{:keys [ctx e]} (world)
         a (addon-over ctx)
-        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])]
-    (hive-compose.addon/dispatch a "down" {"profile" "flow-payment" "run" rid})
+        rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])]
+    (hive-compose.addon/dispatch a "down" {"profile" "checkout" "run" rid})
     (stub/volumes! e {(str "dc-" rid "_squat") {:labels {"com.docker.compose.project" (str "dc-" rid)}}})
-    (let [x (hive-compose.addon/dispatch a "up" {"profile" "flow-payment" "run" rid})]
+    (let [x (hive-compose.addon/dispatch a "up" {"profile" "checkout" "run" rid})]
       (is (= :project-exists (:reason x)) (pr-str x))
       (is (= [(str "dc-" rid "_squat")] (get-in x [:found :foreign-volumes]))))))
 
 (deftest r3-m1-stop-keeps-containers-and-the-run
   (let [{:keys [ctx e]} (world)
         a (addon-over ctx)
-        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])
-        sid (str "flow-payment@" rid)
+        rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])
+        sid (str "checkout@" rid)
         before (count (filter #(= :down-project (first %)) (stub/calls e)))]
-    (is (r/ok? (hive-compose.addon/dispatch a "stop" {"profile" "flow-payment" "run" rid})))
+    (is (r/ok? (hive-compose.addon/dispatch a "stop" {"profile" "checkout" "run" rid})))
     (is (= before (count (filter #(= :down-project (first %)) (stub/calls e)))) "stop issues no project down")
     (is (not-any? #(= :down (first %)) (stub/calls e)) "nor a compose down")
     (is (contains? (:active @(:state ctx)) sid) "the stopped section stays active")
@@ -737,8 +737,8 @@
 
 (deftest r3-m2-the-first-pass-after-a-restart-is-doubtful
   (let [{:keys [ctx e clock]} (world)
-        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])
-        sid (str "flow-payment@" rid)
+        rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])
+        sid (str "checkout@" rid)
         sw (reify hive-compose.port/ISwarm
              (-agents [_] (r/ok [{:agent/id "a1" :agent/status :working}]))
              (-notify! [_ _ _] (r/ok {:channel :direct})))]
@@ -761,11 +761,11 @@
 
 (deftest r3-m3-a-run-whose-files-are-gone-is-cleaned-up-by-its-label
   (let [{:keys [ctx e clock]} (world)
-        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])
+        rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])
         cp (str "dc-" rid)]
     (stub/fail! e :down-project)
     ;; the section is gone; its containers are stopped
-    (swap! (:state ctx) update :active dissoc (str "flow-payment@" rid))
+    (swap! (:state ctx) update :active dissoc (str "checkout@" rid))
     (swap! (:world e) update :containers merge
            {(str cp "-web-1") {:project cp :service "web" :state "exited"
                                :labels {"com.docker.compose.project" cp "com.docker.compose.service" "web"}}
@@ -782,10 +782,10 @@
 
 (deftest r3-m3-a-stuck-run-says-why-and-is-retried-once-per-ttl
   (let [{:keys [ctx e clock]} (world)
-        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])]
+        rid (get-in (isolated/up! ctx (preset ctx "checkout") {}) [:ok :run])]
     (stub/fail! e :down-project)
     ;; a container of the run still runs: the fallback keeps it, the run is stuck
-    (swap! (:state ctx) update :active dissoc (str "flow-payment@" rid))
+    (swap! (:state ctx) update :active dissoc (str "checkout@" rid))
     (swap! (:world e) update :containers merge
            {(str "dc-" rid "-web-1") {:project (str "dc-" rid) :service "web" :state "running"
                                        :labels {"com.docker.compose.project" (str "dc-" rid)}}})

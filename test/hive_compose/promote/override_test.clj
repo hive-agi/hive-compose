@@ -17,16 +17,16 @@
    "services" {"postgres" {"container_name" "dc-postgres" "image" "postgres:16"
                            "ports" [{"target" 5432 "published" "5434" "protocol" "tcp" "mode" "ingress"}]
                            "volumes" [{"type" "volume" "source" "pgdata" "target" "/var/lib/postgresql/data"}]}
-               "firebird-test" {"container_name" "dc-firebird-test" "image" "firebird:3"
+               "legacydb" {"container_name" "dc-legacydb" "image" "legacydb:3"
                                 "ports" [{"target" 3050 "published" "3051" "protocol" "tcp" "host_ip" "127.0.0.1"}]
-                                "volumes" [{"type" "volume" "source" "firebird_test_data" "target" "/fb"}
+                                "volumes" [{"type" "volume" "source" "test_data" "target" "/fb"}
                                            {"type" "bind" "source" "/w/x" "target" "/x"}]}
                "web" {"build" {"context" "/w/web"}
                       "ports" [{"target" 8080 "protocol" "tcp"}]}
                "worker" {"image" "busybox"}}
    "volumes" {"pgdata" {"name" "dc_pgdata"}
-              "firebird_test_data" {"name" "dc_firebird_test_data"}
-              "ledger" {"name" "ledger-book"}
+              "test_data" {"name" "dc_test_data"}
+              "ledger" {"name" "ledger-fixed"}
               "shared" {"name" "shared" "external" true}}})
 
 (defn- ok [x] (is (r/ok? x) (pr-str x)) (:ok x))
@@ -34,12 +34,12 @@
 (deftest default-spec-resets-names-and-strips-ports
   (let [doc (ok (ov/override-doc model {}))]
     (is (= {"postgres" {"container_name" ov/reset-null "ports" ov/reset-list}
-            "firebird-test" {"container_name" ov/reset-null "ports" ov/reset-list}
+            "legacydb" {"container_name" ov/reset-null "ports" ov/reset-list}
             "web" {"ports" ov/reset-list}}
            (get doc "services")))
     (is (nil? (get doc "volumes")))
     (is (= (str "\"services\":\n"
-                "  \"firebird-test\":\n"
+                "  \"legacydb\":\n"
                 "    \"container_name\": !reset null\n"
                 "    \"ports\": !reset []\n"
                 "  \"postgres\":\n"
@@ -60,7 +60,7 @@
       (is (= (ov/tagged "!override" [{"target" 5432 "protocol" "tcp" "published" "6434"}])
              (get-in doc ["services" "postgres" "ports"])))
       (is (= (ov/tagged "!override" [{"target" 3050 "protocol" "tcp" "host_ip" "127.0.0.1" "published" "4051"}])
-             (get-in doc ["services" "firebird-test" "ports"])))
+             (get-in doc ["services" "legacydb" "ports"])))
       (is (nil? (get-in doc ["services" "web" "ports"])) "no fixed host port, nothing to move")
       (is (= :compose/invalid-override (:error (ov/override-doc model {:override/ports {:offset 65000}}))))))
   (testing "{:publish ..} exactly these, the rest stripped"
@@ -76,13 +76,13 @@
     (is (nil? (get-in (ok (ov/override-doc model {:override/ports :keep})) ["services" "web"])))))
 
 (deftest fresh-volumes-and-images
-  (let [doc (ok (ov/override-doc model {:override/run "r01" :override/fresh-volumes ["firebird_test_data" "ledger"]
+  (let [doc (ok (ov/override-doc model {:override/run "r01" :override/fresh-volumes ["test_data" "ledger"]
                                          :override/names :none :override/ports :keep}))]
-    (is (= {"firebird_test_data" {"name" "dc_firebird_test_data_r01"} "ledger" {"name" "dc_ledger_r01"}}
+    (is (= {"test_data" {"name" "dc_test_data_r01"} "ledger" {"name" "dc_ledger_r01"}}
            (get doc "volumes")))
     (is (nil? (get doc "services"))))
   (testing ":all never names an external volume"
-    (is (= #{"pgdata" "firebird_test_data" "ledger"}
+    (is (= #{"pgdata" "test_data" "ledger"}
            (set (keys (get (ok (ov/override-doc model {:override/run "r01" :override/fresh-volumes :all})) "volumes"))))))
   (testing "an external volume is refused, an unknown one too, a missing run too"
     (is (= :compose/fresh-external-volume
@@ -95,9 +95,9 @@
            (get-in (ok (ov/override-doc model {:override/images-from "dc"})) ["services" "web"])))))
 
 (deftest model-reads
-  (is (= ["firebird-test" "postgres"] (ov/named-containers model)))
-  (is (= {"firebird-test" {"3050" 3051} "postgres" {"5432" 5434}} (ov/published model)))
-  (is (= {"firebird-test" {"3050" 4051} "postgres" {"5432" 6434}} (ov/planned-ports model {:offset 1000})))
+  (is (= ["legacydb" "postgres"] (ov/named-containers model)))
+  (is (= {"legacydb" {"3050" 3051} "postgres" {"5432" 5434}} (ov/published model)))
+  (is (= {"legacydb" {"3050" 4051} "postgres" {"5432" 6434}} (ov/planned-ports model {:offset 1000})))
   (is (nil? (ov/planned-ports model :ephemeral)))
   (is (= {} (ov/planned-ports model :strip)))
   (is (= ["ledger"] (ov/explicit-volumes model)) "dc_<key> is compose's own name; external is not explicit")
@@ -112,7 +112,7 @@
   (is (not (ov/tags-supported? "garbage"))))
 
 (deftest describe-lines
-  (is (= ["firebird-test: container_name reset, host ports stripped"
+  (is (= ["legacydb: container_name reset, host ports stripped"
           "postgres: container_name reset, host ports stripped"
           "web: host ports stripped, image dc-web (no build, never pulled)"]
          (ov/describe (ok (ov/override-doc model {:override/images-from "dc"}))))))
@@ -234,7 +234,7 @@
 (deftest m5-networks
   (let [base {"name" "dc-r01" "services" {"a" {"image" "x"}}}]
     (is (= {"net" {"name" "dc-r01_net"}}
-           (get (ok (ov/override-doc (assoc base "networks" {"net" {"name" "funeraria-network"}
+           (get (ok (ov/override-doc (assoc base "networks" {"net" {"name" "app-network"}
                                                              "default" {"name" "dc-r01_default"}})
                                      {:override/images-from "dc"}))
                 "networks"))
