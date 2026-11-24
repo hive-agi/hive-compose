@@ -24,6 +24,7 @@
    as data). Every entry point that can fail answers a hive-dsl Result."
   (:require [clojure.string :as str]
             [hive-compose.promote.otel :as otel]
+            [hive-compose.promote.report :as report]
             [hive-compose.schema :as schema]
             [hive-dsl.result :as r]
             [malli.core :as m]))
@@ -584,10 +585,17 @@
 (defn verdict-policy
   "The cell-verdict policy of `suite` for a call whose `skip-fails?` is given
    (nil: the suite's own `:suite/skip-fails?`, default false):
-   {:report-required? bool :skip-fails? bool}."
+   {:report-required? bool :skip-fails? bool}, plus :tap-plan-required? true
+   when the suite sets `:suite/tap-plan-required?` (default false: TAP
+   allows no plan, so today's verdict stands unless the suite opts in)."
   [suite skip-fails?]
-  {:report-required? (report-required? suite)
-   :skip-fails? (boolean (if (some? skip-fails?) skip-fails? (:suite/skip-fails? suite)))})
+  (cond-> {:report-required? (report-required? suite)
+           :skip-fails? (boolean (if (some? skip-fails?) skip-fails? (:suite/skip-fails? suite)))}
+    (true? (:suite/tap-plan-required? suite)) (assoc :tap-plan-required? true)))
+
+(m/=> verdict-policy [:=> [:cat [:maybe :map] [:maybe :boolean]]
+                      [:map [:report-required? :boolean] [:skip-fails? :boolean]
+                       [:tap-plan-required? {:optional true} :boolean]]])
 
 (defn- skipped-count [report]
   (max (get-in report [:report/totals :skipped] 0)
@@ -611,6 +619,9 @@
      (reason :runner/oom or :runner/timeout) when it was killed, else the
      exit code is the verdict (0 :passed, else :error: it died before it
      reported).
+   - Under :tap-plan-required? (`:suite/tap-plan-required?`), a TAP file
+     with no plan or a plan not matching its test lines: :error (reason
+     :tap/no-plan or :tap/plan-mismatch, `report/tap-plan-problem`).
    - A required report with no case: :error (reason :report/empty).
    - Failed or errored cases: :failed (reason :cases/failed).
    - Killed (OOM, timeout) with no failed case: :error (reason as above).
@@ -619,7 +630,7 @@
      case itself stays :skipped in the report).
    - Anything else: :passed."
   ([exit report] (cell-verdict exit report nil))
-  ([exit report {:keys [report-required? skip-fails? timed-out? oom?]}]
+  ([exit report {:keys [report-required? skip-fails? timed-out? oom? tap-plan-required?]}]
    (let [clean? (and (number? exit) (zero? exit))
          [rep rerr] (cond (r/ok? report) [(:ok report) nil]
                           (r/err? report) [nil (:error report)]
@@ -631,6 +642,9 @@
                         killed {:status :error :reason killed}
                         clean? {:status :passed}
                         :else {:status :error :reason (if (nil? exit) :runner/no-exit :runner/died)})
+       ;; a planless or short TAP file cannot be told from a truncated one
+       (and tap-plan-required? (report/tap-plan-problem rep))
+       {:status :error :reason (report/tap-plan-problem rep)}
        (and report-required? (empty? (:report/cases rep))) {:status :error :reason :report/empty}
        (pos? (failures rep)) {:status :failed :reason :cases/failed}
        killed {:status :error :reason killed}

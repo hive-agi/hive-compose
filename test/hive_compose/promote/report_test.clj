@@ -395,6 +395,21 @@
     (is (= :tap (:report/format (report/merge-reports [(parsed "bats.tap") (parsed "node-test.tap")]))))
     (is (report/passed? (report/merge-reports [])))))
 
+(deftest r3-m3-each-tap-file-records-its-plan
+  (let [ok (fn [t] (:ok (report/parse-tap t)))]
+    (is (= [{:plan 2 :points 2}] (:report/tap-plans (ok "1..2\nok 1\nok 2\n"))))
+    (is (= [{:plan nil :points 2}] (:report/tap-plans (ok "ok 1\nok 2\n"))) "no plan line")
+    (is (= [{:plan 1 :points 1}] (:report/tap-plans (ok "1..1\n    1..2\n    ok 1\n    ok 2\nok 1 - sub\n")))
+        "only the top level counts; a subtest's plan is its own")
+    (is (report/valid-report? (ok "ok 1\n")))
+    (let [merged (report/merge-reports [(ok "1..1\nok 1\n") (ok "ok 1\n")])]
+      (is (= [{:plan 1 :points 1} {:plan nil :points 1}] (:report/tap-plans merged)) "one row per file")
+      (is (= :tap/no-plan (report/tap-plan-problem merged)) "one planless file is enough"))
+    (is (= :tap/plan-mismatch (report/tap-plan-problem (ok "1..3\nok 1\n"))))
+    (is (nil? (report/tap-plan-problem (ok "ok 1\nok 2\n1..2\n"))) "a plan after the tests counts")
+    (is (nil? (report/tap-plan-problem {:report/format :junit :report/cases [] :report/totals {}}))
+        "a report holding no TAP file has no plan problem")))
+
 (deftest read-reports-from-a-directory
   (let [res (br/read-reports (io/file (io/resource "reports")))]
     (is (r/ok? res))

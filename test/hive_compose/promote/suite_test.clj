@@ -8,6 +8,7 @@
             [clojure.test.check.properties :as prop]
             [hive-compose.adapter.suite-runner :as suite-runner]
             [hive-compose.promote.otel :as otel]
+            [hive-compose.promote.report :as preport]
             [hive-compose.promote.suite :as suite]
             [hive-compose.schema :as schema]
             [hive-dsl.result :as r]
@@ -625,6 +626,30 @@
            (:ok (suite/expand-matrix ss projects {:suites "a,c" :variants "on"})))
         "a suite without variants runs once")
     (is (= {"*" ["x"]} (:variants (suite/expand-matrix ss projects {:suites "c" :variants "x"}))))))
+
+(deftest r3-m3-a-tap-suite-may-require-a-matching-plan
+  (let [tap (fn [text] (preport/parse-tap text))
+        verdict (fn [suite text]
+                  (suite/cell-verdict 0 (tap text) (suite/verdict-policy suite nil)))
+        strict {:suite/id "t" :suite/command "t" :suite/report-format :tap :suite/tap-plan-required? true}
+        lax (dissoc strict :suite/tap-plan-required?)]
+    (testing "the setting is false by default and declared in the Suite schema"
+      (is (nil? (schema/explain schema/Suite strict)))
+      (is (not (contains? (suite/verdict-policy lax nil) :tap-plan-required?))))
+    (testing "a plan present and matching passes"
+      (is (= {:status :passed} (verdict strict "1..2\nok 1 - a\nok 2 - b\n"))))
+    (testing "no plan with the setting true: an error with its reason, never a pass"
+      (is (= {:status :error :reason :tap/no-plan} (verdict strict "ok 1 - a\nok 2 - b\n")))
+      (is (= 2 (suite/matrix-exit (:status (verdict strict "ok 1 - a\n"))))))
+    (testing "a plan count that does not match the test lines fails"
+      (is (= {:status :error :reason :tap/plan-mismatch} (verdict strict "1..1\nok 1 - a\nok 2 - b\n"))))
+    (testing "the setting false keeps today's result"
+      (is (= {:status :passed} (verdict lax "ok 1 - a\nok 2 - b\n")) "planless TAP at exit 0 still passes")
+      (is (= {:status :passed} (verdict (assoc strict :suite/tap-plan-required? false) "ok 1 - a\n")))
+      (is (= :failed (:status (verdict lax "1..3\nok 1 - a\n")))
+          "a plan already turns the missing tests into :error cases"))
+    (testing "a JUnit report is not touched by the setting"
+      (is (= :passed (:status (suite/cell-verdict 0 (r/ok (report [:passed])) {:tap-plan-required? true})))))))
 
 (deftest r3-m2-an-implicitly-selected-suite-without-the-variant-is-skipped-not-refused
   (let [ss {"a" {:suite/id "a" :suite/command "t" :suite/projects ["shop"] :suite/variants {"on" {} "off" {}}}

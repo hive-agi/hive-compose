@@ -500,6 +500,11 @@
     ;; least one case, else its cell is :error (could not run, exit 2). Only
     ;; an explicit false opts out (the exit code is then the verdict)
     [:suite/report-required? {:optional true} :boolean]
+    ;; default FALSE (TAP allows a report with no plan). When true, a TAP
+    ;; report with no `1..N` plan line, or whose N is not its number of test
+    ;; lines, is an :error cell (reason :tap/no-plan or :tap/plan-mismatch):
+    ;; a truncated planless TAP run that exited 0 can then never pass
+    [:suite/tap-plan-required? {:optional true} :boolean]
     ;; a skipped case fails the cell (the case stays :skipped in the report)
     [:suite/skip-fails? {:optional true} :boolean]
     ;; named env variants: each is a cell of its own (<suite>@<variant>), run

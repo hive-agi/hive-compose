@@ -313,6 +313,22 @@ optional, and a config without them runs uncapped as before.
   each pass stops the idle, unclaimed run whose stack has the lowest
   `:stack/priority`.
 
+## Test suites: TAP reports
+
+`compose test` reads a suite's reports as JUnit XML or TAP. A TAP suite should
+emit a plan line (`1..N`, before or after its tests). TAP allows a report
+without one, but then a run cut short, for example a runner killed after it
+printed a few `ok` lines, looks the same as a short run that finished: with
+exit code 0 it passes. With a plan, the tests it promised and never printed
+are counted as errors, so the cell fails.
+
+Set `:suite/tap-plan-required? true` on the suite to enforce this. A TAP file
+with no plan line then makes the cell an error with reason `:tap/no-plan`. A
+plan whose N is not the number of top-level test lines makes it an error with
+reason `:tap/plan-mismatch`. Either way the matrix exits 2 (could not run) and
+never passes. The default is `false`, which keeps the TAP rule that a plan is
+optional.
+
 ## Config
 
 `:compose/projects`, `:compose/default-ttl-minutes` (60),

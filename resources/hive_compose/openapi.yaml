@@ -3408,6 +3408,8 @@ components:
                     additionalProperties: false
                 report-required?:
                   type: boolean
+                tap-plan-required?:
+                  type: boolean
                 skip-fails?:
                   type: boolean
                 variants:
@@ -3684,6 +3686,8 @@ components:
                   type: boolean
               additionalProperties: false
           report-required?:
+            type: boolean
+          tap-plan-required?:
             type: boolean
           skip-fails?:
             type: boolean

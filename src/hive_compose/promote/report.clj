@@ -53,6 +53,14 @@
    [:file :string]
    [:reason :keyword]])
 
+(def TapPlan
+  "What one TAP file declared against what it held: `:plan` the N of its
+   top-level `1..N` (nil when it has no plan line), `:points` its top-level
+   test lines."
+  [:map
+   [:plan [:maybe nat-int?]]
+   [:points nat-int?]])
+
 (def Report
   "Kept local: hive-compose.schema belongs to the stack value objects."
   [:map
@@ -60,7 +68,11 @@
    [:report/cases [:vector Case]]
    [:report/totals Totals]
    [:report/bail-out {:optional true} :string]
-   [:report/skipped-files {:optional true} [:vector SkippedFile]]])
+   [:report/skipped-files {:optional true} [:vector SkippedFile]]
+   ;; one row per TAP file read: the plan it declared (nil: none) and how
+   ;; many top-level test lines it held, so a suite with
+   ;; :suite/tap-plan-required? can tell a truncated report from a short one
+   [:report/tap-plans {:optional true} [:vector TapPlan]]])
 
 (def valid-report? (m/validator Report))
 
@@ -480,7 +492,8 @@
                                    (missing plan points bail)
                                    (when (and bail (nil? plan))
                                      [(tap-case "Bail out!" :error (str/trim (str "Bail out! " bail)))])))]
-            (r/ok (cond-> (->report :tap cases)
+            (r/ok (cond-> (assoc (->report :tap cases)
+                                 :report/tap-plans [{:plan plan :points (count points)}])
                     bail (assoc :report/bail-out bail))))))
       (catch clojure.lang.ExceptionInfo e
         (let [data (ex-data e)]
@@ -515,10 +528,27 @@
    order, totals recounted, format :mixed when theirs differ."
   [reports]
   (let [formats (distinct (map :report/format reports))
-        bail (blank->nil (str/join "; " (keep :report/bail-out reports)))]
+        bail (blank->nil (str/join "; " (keep :report/bail-out reports)))
+        plans (vec (mapcat :report/tap-plans reports))]
     (cond-> (->report (if (= 1 (count formats)) (first formats) :mixed)
                       (mapcat :report/cases reports))
-      bail (assoc :report/bail-out bail))))
+      bail (assoc :report/bail-out bail)
+      (seq plans) (assoc :report/tap-plans plans))))
+
+(defn tap-plan-problem
+  "Nil when every TAP file of `report` declared a plan matching its test
+   lines, else the keyword why not: :tap/no-plan (a file with no plan line,
+   which cannot be told from a truncated one) or :tap/plan-mismatch (a plan
+   whose N is not the number of top-level test lines). A report holding no
+   TAP file has no problem. What `:suite/tap-plan-required?` checks."
+  [report]
+  (let [plans (:report/tap-plans report)]
+    (cond
+      (some #(nil? (:plan %)) plans) :tap/no-plan
+      (some #(not= (:plan %) (:points %)) plans) :tap/plan-mismatch
+      :else nil)))
+
+(m/=> tap-plan-problem [:=> [:cat [:maybe :map]] [:maybe [:enum :tap/no-plan :tap/plan-mismatch]]])
 
 (defn failed-cases
   "The cases of `report` that failed or errored."
