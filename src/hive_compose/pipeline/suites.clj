@@ -404,7 +404,8 @@
   "The :error cell result of `spec` not started because the call was interrupted."
   [ctx spec]
   (let [t ((:now ctx))]
-    (cell-error spec {:error :compose/interrupted :hint "the call was cancelled; this cell never started"} t t nil)))
+    (assoc (cell-error spec {:error :compose/interrupted :hint "the call was cancelled; this cell never started"} t t nil)
+           :never-started? true)))
 
 ;; ---------------------------------------------------------------------------
 ;; test!
@@ -474,11 +475,12 @@
       result)))
 
 (defn- could-not-run?
-  "Whether a matrix with cell `results` ran no cell at all: none started (a
-   data phase failed before the first suite) or every one was cancelled
-   before it started."
+  "Whether a matrix with cell `results` started no cell at all: there are none
+   (a data phase failed before the first suite), or every one is marked
+   :never-started? (cancelled before it began; `interrupted-cell`). A cell
+   that started and was cancelled mid-run does not count."
   [results]
-  (every? #(= :compose/interrupted (:reason %)) results))
+  (every? :never-started? results))
 
 (defn- restore-run!
   "Put run `rid`'s `entry` (as test!'s stack-up! recorded it) back into the

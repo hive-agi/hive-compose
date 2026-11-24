@@ -207,7 +207,9 @@
 (def command-help
   "One line per command: what it does and the params it reads."
   (array-map
-   "help" "this list"
+   "help" (str "this list. Every command refuses a param it does not take (did-you-mean names the nearest; "
+               ":compose/strict-params :warn answers with :warnings instead) and accepts the host keys: "
+               (api/host-params-line))
    "status" "active sections: services, idle time, reaper countdown, host programs"
    "targets" "what each configured project offers as a target: services and native profiles"
    "programs" "host programs each project declares, how each starts, whether its nREPL answers"
@@ -339,15 +341,16 @@
                         (cond-> t
                           (map? (:attributes t)) (update :attributes #(into {} (map (fn [[k v]] [(name k) v])) %)))))}))))
 
-(defn dispatch
-  "Result of `command` with `params` (the tool's params, string or keyword
-   keys) on addon `a`: the one dispatch both transports run, the MCP `compose`
-   tool (`tool`) and the control API (`hive-compose.api`)."
+(defn- run-command
+  "Result of `command` with `params` on addon `a`, once `dispatch` let the
+   params through."
   [a command params]
   (let [ctx (:ctx @(:state a))
         id (some-> (param params "profile") str)
         tgt (some-> (param params "target") str)
-        opts (call-options params)
+        ;; restart takes only env of the call options (restart-argv ignores wait
+        ;; and no_deps): it reads no key its command-params lacks
+        opts (cond-> (call-options params) (= "restart" command) (dissoc :no-deps? :wait?))
         allow-orphans? (flag params orphans/override-param)
         allow-shared? (flag params ownership/override-param)
         guard (fn [p mode recreate? f]
@@ -374,12 +377,6 @@
         claim-opts (fn [] (r/map-ok (ttl-minutes-param params)
                                     (fn [t] {:note (some-> (param params "note") str) :ttl-minutes t})))]
     (cond
-      ;; the one unknown-param check, the control API's too (api/check-params):
-      ;; a key the command does not read refuses the call before anything runs
-      (and (contains? command-params command)
-           (r/err? (api/unknown-params command (get command-params command) params)))
-      (api/unknown-params command (get command-params command) params)
-
       (= "help" command) (r/ok {:commands command-help})
       (nil? ctx) (r/err :compose/not-initialized {:lifecycle (:lifecycle @(:state a))
                                                   :errors (:errors @(:state a))})
@@ -409,9 +406,10 @@
         ;; stack-up/stack-down/claim/release and the reaper's stacks/reap! take
         ;; the one stack lock of ctx's state (stacks/serialized): never concurrent
         "stack-up" (stacks/stack-up! ctx (stack-opts params))
-        "stack-down" (stacks/stack-down! ctx (stack-opts params))
-        "stack-status" (stacks/stack-status ctx (stack-opts params))
-        "plan" (stacks/plan ctx (stack-opts params))
+        ;; only stack-up takes wait: the others never read it (command-params)
+        "stack-down" (stacks/stack-down! ctx (dissoc (stack-opts params) :wait?))
+        "stack-status" (stacks/stack-status ctx (dissoc (stack-opts params) :wait?))
+        "plan" (stacks/plan ctx (dissoc (stack-opts params) :wait?))
         "why" (r/map-ok (why/why! ctx {:test (some-> (param params "test") str)
                                        :run (some-> (param params "run") str)})
                         #(dissoc % :why/markdown))
@@ -453,6 +451,51 @@
         (r/err :compose/unknown-command {:command command :known commands
                                          :hint "command=help lists what each does"})))))
 
+(defn strict-mode
+  "`:compose/strict-params` of addon `a`'s running settings (see
+   api/strict-modes); :refuse when not initialized or not set."
+  [a]
+  (let [m (get-in (:ctx @(:state a)) [:settings :compose/strict-params])]
+    (if (contains? api/strict-modes m) m :refuse)))
+
+(defn- unselected-test?
+  "Whether `test` `params` select nothing: no suites, projects or run, no all."
+  [params]
+  (not-any? #(some? (param params %)) ["suites" "projects" "run" "all"]))
+
+(defn- with-warnings
+  "Result `res` carrying `warnings`: under :warnings of an error or a map
+   answer; any other answer becomes {:result answer :warnings ..}."
+  [res warnings]
+  (cond
+    (r/err? res) (assoc res :warnings warnings)
+    (map? (:ok res)) (update res :ok assoc :warnings warnings)
+    :else (assoc res :ok {:result (:ok res) :warnings warnings})))
+
+(defn dispatch
+  "Result of `command` with `params` (the tool's params, string or keyword
+   keys) on addon `a`: the one dispatch both transports run, the MCP `compose`
+   tool (`tool`) and the control API (`hive-compose.api`). First the one
+   unknown-param check (api/unknown-params over `command-params`): under
+   :compose/strict-params :refuse (default) a key the command does not take
+   refuses the call before anything runs; under :warn the call runs and its
+   answer carries :warnings [{:unknown :did-you-mean}]. `test` with an
+   unknown key and no selection is refused in both modes: that is the call
+   that once ran the whole matrix."
+  [a command params]
+  (let [known (get command-params command)
+        checked (when known (api/unknown-params command known params))]
+    (cond
+      (or (nil? checked) (r/ok? checked)) (run-command a command params)
+
+      (or (= :refuse (strict-mode a))
+          (and (= "test" command) (unselected-test? params)))
+      checked
+
+      :else
+      (with-warnings (run-command a command params)
+        [(select-keys checked [:unknown :did-you-mean :valid :hint])]))))
+
 (defn tool [a]
   {:name "compose"
    :description (str "docker compose sections for local development. Name a TARGET (a service or native compose "
@@ -482,7 +525,7 @@
                      "test with neither suites nor projects is refused unless all=true. "
                      "STRICT PARAMS: a param a command does not take refuses the call before anything runs "
                      "(invalid-param naming unknown, valid and did-you-mean, e.g. suite -> suites); "
-                     "the host's own keys (agent_id, directory, async, _meta, _caller_*) are always accepted. "
+                     "the host's own keys are always accepted (" (api/host-params-line) "), and a null value is no param. "
                      "command=help lists every command with its params.")
    :inputSchema {:type "object"
                  :properties {"command" {:type "string" :enum commands}
@@ -491,8 +534,8 @@
                               "no_deps" {:type "boolean" :description "[up|switch] start only the named services, not their depends_on (which must already run)"}
                               "wait" {:type "boolean" :description "[up|switch|stack-up|test] wait until the started services are healthy (stack-up and test: default true)"}
                               "recreate" {:type "boolean" :description "[restart] recreate the containers (up --force-recreate --no-deps) instead of restarting them in place"}
-                              "allow_orphans" {:type "boolean" :description "[up|switch|restart] go ahead although processes a dead docker daemon left running still hold the section's volumes or ports (refused by default, naming them)"}
-                              "allow_shared" {:type "boolean" :description "[up|switch|restart] recreate a service another live section holds (refused by default, naming the holder section and its agents)"}
+                              "allow_orphans" {:type "boolean" :description "[up|switch|restart|claim] go ahead although processes a dead docker daemon left running still hold the section's volumes or ports (refused by default, naming them)"}
+                              "allow_shared" {:type "boolean" :description "[up|switch|restart|claim] recreate a service another live section holds (refused by default, naming the holder section and its agents)"}
                               "env" {:type "object" :description "[up|switch|restart] extra environment for compose interpolation, e.g. {\"HOST_GATEWAY_IP\": \"192.168.1.5\"}; a value {\"pass\": \"<store path>\"} is read from pass when the containers are created, and shown only as pass:<path>. The section remembers it for later up/restart/reaper passes (status call-env-keys); a null value (\"VAR\": null) forgets VAR (a no-op when not remembered); a reload that changes VAR's declared value forgets it too"}
                               "project" {:type "string" :description "[touch] with no target: only the sections of this project; [nrepl] only this project's routes; [flaky] only runs against this project"}
                               "suite" {:type "string" :description "[flaky] only cases of this suite"}
@@ -556,6 +599,7 @@
       (let [deps {:dispatch (fn [command params] (dispatch a command params))
                   :commands commands
                   :params command-params
+                  :strict (fn [] (strict-mode a))
                   :declared (get-in (tool a) [:inputSchema :properties])
                   :health (fn [] (addon/health a))
                   :spec api/spec-text}

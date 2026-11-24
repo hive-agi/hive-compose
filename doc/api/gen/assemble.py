@@ -53,6 +53,10 @@ for p, spec in props.items():
         s = {"description": spec["description"], "type": "object",
              "additionalProperties": {"anyOf": [ref("EnvValue"), {"type": "null"}]}}
     req_props[p] = s
+# every key the host or a hive caller adds, generated from hive-compose.api/host-params ({key: source})
+for hk, src in tool["host-params"].items():
+    if hk not in req_props and hk != "command":
+        req_props[hk] = {"description": "host key, accepted by every command: " + src}
 req_props["agent_id"] = {"type": "string", "description": "stamped by the MCP host on every call; claim/release fall back to it when agent is absent (addon/agent-param)"}
 components["ComposeRequest"] = {
     "type": "object", "properties": req_props, "additionalProperties": True,
@@ -60,7 +64,8 @@ components["ComposeRequest"] = {
                    "Booleans also accept the strings \"true\"/\"false\" on the MCP side (addon/flag); HTTP clients should send booleans. "
                    "Over MCP and HTTP alike a key the command does not take refuses the call before anything runs: 400 compose/invalid-param with "
                    "unknown [names], valid [the command's params] and did-you-mean {given: nearest} (hive-compose.api/unknown-params). "
-                   "Keys the MCP host adds are always accepted (hive-compose.api/host-params: agent_id, directory, async, async-timeout-ms, _meta, any _-prefixed key). "
+                   "Keys the MCP host or a hive caller adds are always accepted (hive-compose.api/host-params: " + tool["host-params-line"] + "), and a null value is no param. "
+                   "Under the config :compose/strict-params :warn such a call runs and its answer carries warnings [{unknown, did-you-mean}] instead; test with an unknown key and no selection is refused in both modes. "
                    "Each Req_<command> schema below is closed (additionalProperties false). A declared param of the wrong JSON type is answered 400 compose/invalid-param.",
     "x-source": "generated", "x-from": "hive-compose.addon/tool :inputSchema @ origin/staging"}
 

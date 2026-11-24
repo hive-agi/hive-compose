@@ -40,6 +40,11 @@
      :compose/program-grace-ms     how long a host program is watched after its
                                    start; one that exits within it is reported
                                    :exited with its code and log tail (default 3000)
+     :compose/strict-params        :refuse (default): a param a command does not
+                                   take refuses the call, nothing runs; :warn: the
+                                   call runs and its answer carries :warnings
+                                   [{:unknown :did-you-mean}]. `test` with an
+                                   unknown key and no selection is refused in both
      :compose/history-file         flake history, EDN lines (default
                                    flake-history.ednl beside the state file)
      :compose/flaky                flake thresholds {:window :min-runs
@@ -72,7 +77,8 @@
    :compose/claim-ttl-minutes 30
    :compose/claim-max-ttl-minutes 480
    :compose/orphan-ttl-minutes 10
-   :compose/program-grace-ms 3000})
+   :compose/program-grace-ms 3000
+   :compose/strict-params :refuse})
 
 (def default-profiles-file "~/.config/hive-mcp/compose-profiles.edn")
 (def default-state-file "~/.local/state/hive-compose/state.edn")

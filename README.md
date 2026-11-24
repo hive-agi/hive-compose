@@ -156,10 +156,19 @@ program whose env cannot be read is reported and not started.
 **Strict params.** Every command refuses a param it does not take, before
 anything runs, over MCP and the HTTP API alike: `invalid-param` with
 `unknown`, `valid` (the command's params, from `command-params`) and
-`did-you-mean` (`suite` -> `suites`, `project` -> `projects`). Only the keys
-the MCP host adds itself are always accepted: `agent_id`, `directory`,
-`async`, `async-timeout-ms`, `_meta` and any `_`-prefixed key
-(`hive-compose.api/host-params`). A `test` matrix that ran no cell (an error
+`did-you-mean` (`suite` -> `suites`, `project` -> `projects`). A null value is
+no param. The keys the MCP host or a hive caller adds are always accepted
+(`hive-compose.api/host-params`, which also says where each comes from;
+the line below is checked against it by `strict-params-test`):
+
+<!-- host-params -->
+command, agent_id, directory, async, async-timeout-ms, timeout_ms, compact, project_id, project-id, tool, depends_on, id, entity_id, _meta and any key starting with _
+<!-- /host-params -->
+
+Rollout switch: `:compose/strict-params :warn` runs such a call and answers
+with `:warnings [{:unknown [..] :did-you-mean {..}}]` instead (default
+`:refuse`). `test` with an unknown key and no selection is refused in both
+modes. A `test` matrix that started no cell (an error
 before the first one) takes down the stack it started, unless `keep_up`,
 another agent's claim, or a reused `run=`.
 
@@ -332,7 +341,8 @@ optional, and a config without them runs uncapped as before.
 `:compose/timeout-ms` (60000), `:compose/up-timeout-ms` (600000),
 `:compose/adopt?` (true), `:compose/programs?` (true), `:compose/log-dir`,
 `:compose/stop-grace-ms` (5000, before a program's group is killed),
-`:compose/program-grace-ms` (3000, how long a started program is watched; one
+`:compose/strict-params` (`:refuse`; `:warn` answers unknown params with
+`:warnings` instead), `:compose/program-grace-ms` (3000, how long a started program is watched; one
 that exits within it is reported `:status :exited` with `:exit-code`,
 `:log-tail` and `:advice`, and is not held; `status` reports a held program
 that died since the same way),

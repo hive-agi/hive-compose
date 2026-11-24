@@ -310,19 +310,50 @@
     true))
 
 (def host-params
-  "Keys the MCP host (hive-mcp, bb-mcp) stamps on a call whatever the tool
-   declares, so every command accepts them: the caller's agent id, its
-   directory, hive-mcp's async switch and MCP request metadata. Any key that
-   starts with `_` is transport-injected too (bb-mcp `_caller_id`,
-   `_caller_cwd`, `_caller_credential`), see `host-param?`. `command` names
-   the command on the MCP wire. The one place these are listed."
-  #{"command" "agent_id" "directory" "async" "async-timeout-ms" "_meta"})
+  "{name where-it-comes-from}: keys the MCP host or a hive caller puts in the
+   params whatever the tool declares, so every command accepts them (they
+   select nothing a command does). THE one place these are listed: the
+   unknown-param check (`host-param?`), the tool description and the README
+   line (`host-params-line`) all read it. Any key that starts with `_` is
+   transport-injected too (`host-prefix`)."
+  (array-map
+   "command" "the MCP wire: names the command"
+   "agent_id" "bb-mcp inject-agent-context and its hive forwarder; hive-agent bridge"
+   "directory" "the caller; read by hive-mcp's request context"
+   "async" "hive-mcp wrap-handler-default-async-for-commands (async=false reaches the handler)"
+   "async-timeout-ms" "hive-mcp async params, advertised on every tool"
+   "timeout_ms" "the caller; read and forwarded unchanged by bb-mcp's hive forwarder"
+   "compact" "the caller; read by hive-mcp wrap-handler-compress, not stripped"
+   "project_id" "the caller; read by hive-mcp's identity layer"
+   "project-id" "the caller; hive-mcp envelope spelling of project_id"
+   "tool" "the multi tool's op shape"
+   "depends_on" "the multi tool's op shape (hive-mcp envelope set)"
+   "id" "the multi tool: execute-op re-adds a caller op id as :id"
+   "entity_id" "the multi tool: normalize-op copies a caller op id here"
+   "_meta" "MCP request metadata"))
+
+(def host-prefix
+  "Any key starting with this is transport-injected: bb-mcp `_caller_id`,
+   `_caller_cwd`, `_caller_credential`, `_traceparent`, `_tracestate`."
+  "_")
 
 (defn host-param?
   "Whether param name `k` (string or keyword) is one the host adds."
   [k]
   (let [n (if (keyword? k) (name k) (str k))]
-    (or (contains? host-params n) (str/starts-with? n "_"))))
+    (or (contains? host-params n) (str/starts-with? n host-prefix))))
+
+(defn host-params-line
+  "The host keys as the tool description and the README name them."
+  []
+  (str (str/join ", " (keys host-params)) " and any key starting with " host-prefix))
+
+(def strict-modes
+  "`:compose/strict-params`: :refuse (default) answers a param a command does
+   not take with invalid-param and runs nothing; :warn runs the call and
+   carries the same facts under :warnings. `test` with an unknown key and no
+   selection is refused in both (the call that once ran the whole matrix)."
+  #{:refuse :warn})
 
 (defn- distance
   "Levenshtein edit distance of strings `a` and `b`."
@@ -358,7 +389,10 @@
    on a refusal: a key the command does not read is never dropped, since a
    misspelt selection (suite for suites) widens a call to everything."
   [command known params]
-  (let [unknown (vec (sort (for [k (keys params)
+  (let [unknown (vec (sort (for [[k v] params
+                                 ;; a null value selects nothing, so it cannot widen a
+                                 ;; call: clients that fill every schema property send them
+                                 :when (some? v)
                                  :let [n (if (keyword? k) (name k) (str k))]
                                  :when (not (or (contains? known n) (host-param? n)))]
                              n)))]
@@ -473,7 +507,12 @@
       :else
       (respond (r/let-ok [_ (known-op deps seg)
                           params (parse-params body)
-                          params (check-params (:declared deps) (some-> (:params deps) (get seg)) params seg)]
+                          params (check-params (:declared deps)
+                                                ;; under :warn the dispatch runs the unknown-param
+                                                ;; check itself (addon/dispatch) and answers with :warnings
+                                                (when-not (= :warn (some-> (:strict deps) (apply [])))
+                                                  (some-> (:params deps) (get seg)))
+                                                params seg)]
                  (call deps seg params))))))
 
 (defn route

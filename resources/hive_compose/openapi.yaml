@@ -39,7 +39,10 @@ paths:
     post:
       operationId: help
       summary: this list
-      description: this list
+      description: 'this list. Every command refuses a param it does not take (did-you-mean names the nearest; :compose/strict-params
+        :warn answers with :warnings instead) and accepts the host keys: command, agent_id, directory, async, async-timeout-ms,
+        timeout_ms, compact, project_id, project-id, tool, depends_on, id, entity_id, _meta and any key starting
+        with _'
       tags:
       - sections
       x-hive-call-op: help
@@ -3180,6 +3183,11 @@ components:
         program-grace-ms:
           type: integer
           minimum: 0
+        strict-params:
+          type: string
+          enum:
+          - refuse
+          - warn
         history-file:
           type: string
           minLength: 1
@@ -3912,15 +3920,15 @@ components:
           description: '[faults] what to do (default list)'
         allow_shared:
           type: boolean
-          description: '[up|switch|restart] recreate a service another live section holds (refused by default, naming
-            the holder section and its agents)'
+          description: '[up|switch|restart|claim] recreate a service another live section holds (refused by default,
+            naming the holder section and its agents)'
         proxy:
           type: string
           description: '[faults] proxy name <consumer>.<capability>'
         allow_orphans:
           type: boolean
-          description: '[up|switch|restart] go ahead although processes a dead docker daemon left running still
-            hold the section''s volumes or ports (refused by default, naming them)'
+          description: '[up|switch|restart|claim] go ahead although processes a dead docker daemon left running
+            still hold the section''s volumes or ports (refused by default, naming them)'
         test:
           type: string
           description: '[why] the failed test: a case id (orders.place_boom_order) or <suite>/<project>/<case>'
@@ -3931,14 +3939,46 @@ components:
           type: string
           description: stamped by the MCP host on every call; claim/release fall back to it when agent is absent
             (addon/agent-param)
+        directory:
+          description: 'host key, accepted by every command: the caller; read by hive-mcp''s request context'
+        async:
+          description: 'host key, accepted by every command: hive-mcp wrap-handler-default-async-for-commands (async=false
+            reaches the handler)'
+        async-timeout-ms:
+          description: 'host key, accepted by every command: hive-mcp async params, advertised on every tool'
+        timeout_ms:
+          description: 'host key, accepted by every command: the caller; read and forwarded unchanged by bb-mcp''s
+            hive forwarder'
+        compact:
+          description: 'host key, accepted by every command: the caller; read by hive-mcp wrap-handler-compress,
+            not stripped'
+        project_id:
+          description: 'host key, accepted by every command: the caller; read by hive-mcp''s identity layer'
+        project-id:
+          description: 'host key, accepted by every command: the caller; hive-mcp envelope spelling of project_id'
+        tool:
+          description: 'host key, accepted by every command: the multi tool''s op shape'
+        depends_on:
+          description: 'host key, accepted by every command: the multi tool''s op shape (hive-mcp envelope set)'
+        id:
+          description: 'host key, accepted by every command: the multi tool: execute-op re-adds a caller op id as
+            :id'
+        entity_id:
+          description: 'host key, accepted by every command: the multi tool: normalize-op copies a caller op id
+            here'
+        _meta:
+          description: 'host key, accepted by every command: MCP request metadata'
       additionalProperties: true
       description: 'The MCP `compose` tool params minus `command` (the op is the path segment / hive_call op). Booleans
         also accept the strings "true"/"false" on the MCP side (addon/flag); HTTP clients should send booleans.
         Over MCP and HTTP alike a key the command does not take refuses the call before anything runs: 400 compose/invalid-param
         with unknown [names], valid [the command''s params] and did-you-mean {given: nearest} (hive-compose.api/unknown-params).
-        Keys the MCP host adds are always accepted (hive-compose.api/host-params: agent_id, directory, async, async-timeout-ms,
-        _meta, any _-prefixed key). Each Req_<command> schema below is closed (additionalProperties false). A declared
-        param of the wrong JSON type is answered 400 compose/invalid-param.'
+        Keys the MCP host or a hive caller adds are always accepted (hive-compose.api/host-params: command, agent_id,
+        directory, async, async-timeout-ms, timeout_ms, compact, project_id, project-id, tool, depends_on, id, entity_id,
+        _meta and any key starting with _), and a null value is no param. Under the config :compose/strict-params
+        :warn such a call runs and its answer carries warnings [{unknown, did-you-mean}] instead; test with an unknown
+        key and no selection is refused in both modes. Each Req_<command> schema below is closed (additionalProperties
+        false). A declared param of the wrong JSON type is answered 400 compose/invalid-param.'
       x-source: generated
       x-from: hive-compose.addon/tool :inputSchema @ origin/staging
     Ok:
@@ -5364,12 +5404,12 @@ components:
       properties:
         allow_orphans:
           type: boolean
-          description: '[up|switch|restart] go ahead although processes a dead docker daemon left running still
-            hold the section''s volumes or ports (refused by default, naming them)'
+          description: '[up|switch|restart|claim] go ahead although processes a dead docker daemon left running
+            still hold the section''s volumes or ports (refused by default, naming them)'
         allow_shared:
           type: boolean
-          description: '[up|switch|restart] recreate a service another live section holds (refused by default, naming
-            the holder section and its agents)'
+          description: '[up|switch|restart|claim] recreate a service another live section holds (refused by default,
+            naming the holder section and its agents)'
         env:
           description: '[up|switch|restart] extra environment for compose interpolation, e.g. {"HOST_GATEWAY_IP":
             "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created,
@@ -5408,12 +5448,12 @@ components:
       properties:
         allow_orphans:
           type: boolean
-          description: '[up|switch|restart] go ahead although processes a dead docker daemon left running still
-            hold the section''s volumes or ports (refused by default, naming them)'
+          description: '[up|switch|restart|claim] go ahead although processes a dead docker daemon left running
+            still hold the section''s volumes or ports (refused by default, naming them)'
         allow_shared:
           type: boolean
-          description: '[up|switch|restart] recreate a service another live section holds (refused by default, naming
-            the holder section and its agents)'
+          description: '[up|switch|restart|claim] recreate a service another live section holds (refused by default,
+            naming the holder section and its agents)'
         env:
           description: '[up|switch|restart] extra environment for compose interpolation, e.g. {"HOST_GATEWAY_IP":
             "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created,
@@ -5488,12 +5528,12 @@ components:
       properties:
         allow_orphans:
           type: boolean
-          description: '[up|switch|restart] go ahead although processes a dead docker daemon left running still
-            hold the section''s volumes or ports (refused by default, naming them)'
+          description: '[up|switch|restart|claim] go ahead although processes a dead docker daemon left running
+            still hold the section''s volumes or ports (refused by default, naming them)'
         allow_shared:
           type: boolean
-          description: '[up|switch|restart] recreate a service another live section holds (refused by default, naming
-            the holder section and its agents)'
+          description: '[up|switch|restart|claim] recreate a service another live section holds (refused by default,
+            naming the holder section and its agents)'
         env:
           description: '[up|switch|restart] extra environment for compose interpolation, e.g. {"HOST_GATEWAY_IP":
             "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created,
@@ -5590,6 +5630,14 @@ components:
           type: string
           description: stamped by the MCP host on every call; claim/release fall back to it when agent is absent
             (addon/agent-param)
+        allow_orphans:
+          type: boolean
+          description: '[up|switch|restart|claim] go ahead although processes a dead docker daemon left running
+            still hold the section''s volumes or ports (refused by default, naming them)'
+        allow_shared:
+          type: boolean
+          description: '[up|switch|restart|claim] recreate a service another live section holds (refused by default,
+            naming the holder section and its agents)'
         note:
           type: string
           description: '[claim] what the agent works on (required with ttl_minutes)'
