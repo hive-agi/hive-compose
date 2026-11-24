@@ -191,7 +191,9 @@
       (r/let-ok [{:keys [resolution wirings plan]} (stacks/resolve-plan ctx' (:stack/id stack) rid extra)
                  specs (all-ok #(cell-spec ctx (spec-ctx ctx rid resolution) wirings skip-fails? %) cells)]
         (r/ok {:run rid :reuse? reuse? :stack stack :cells cells :extra extra :resolution resolution
-               :wirings wirings :plan plan :specs specs :ctx ctx'})))))
+               :wirings wirings :plan plan :specs specs :ctx ctx'
+               ;; implicitly selected suites a variants filter left out
+               :skipped-suites (suite/skipped-suites (suites-of ctx) {:suites suites :variants variants})})))))
 
 (defn- shown-spec
   "A RunnerSpec as shown: secret references rendered."
@@ -481,7 +483,7 @@
    passed, every data phase answered ok, `keep-up?` is not set and no other
    claim holds it; a reused run is never taken down. `:exit` is
    promote.suite/matrix-exit: 0 passed, 1 failed, 2 could not run."
-  [ctx {:keys [run stack-id reuse? keep-up? skip-fails? variants?]} results phases]
+  [ctx {:keys [run stack-id reuse? keep-up? skip-fails? variants? skipped-suites]} results phases]
   (let [summary (suite/matrix-summary results)
         phase-errors (vec (for [p phases :when (r/err? (:result p))]
                             {:phase (:phase p) :after-suite (:after-suite p)
@@ -501,6 +503,7 @@
                                      results)
                         :stack-kept? kept?}
                  (some? skip-fails?) (assoc :skip-fails? skip-fails?)
+                 (seq skipped-suites) (assoc :skipped-suites skipped-suites)
                  (seq phases) (assoc :data-phases (mapv #(-> % (dissoc :result) (assoc :ok? (r/ok? (:result %)))) phases))
                  (seq phase-errors) (assoc :data-errors phase-errors)
                  (and down (r/ok? down)) (assoc :down (:ok down))
@@ -631,7 +634,7 @@
     (try
       (if (and (not dry-run?) (not (satisfies? port/ISuiteRunner (:suite-runner ctx))))
         (r/err :compose/no-suite-runner {:hint "the context has no ISuiteRunner (:suite-runner)"})
-        (r/let-ok [{:keys [run reuse? stack cells extra specs plan] ctx' :ctx} (plan-matrix ctx opts)]
+        (r/let-ok [{:keys [run reuse? stack cells extra specs plan skipped-suites] ctx' :ctx} (plan-matrix ctx opts)]
           (let [stack-id (:stack/id stack)
                 ;; this matrix's own claim id, test:<run>:<nonce>
                 agent (claim-agent run ((or (:claim-nonce ctx) #(hex 4))))
@@ -639,14 +642,16 @@
                 ctx' (assoc ctx' ::agent agent)
                 info {:run run :stack-id stack-id :reuse? reuse? :keep-up? keep-up?
                       :skip-fails? (:skip-fails? opts)
-                      :variants? (some? (suite/parse-names (:variants opts)))}]
+                      :variants? (some? (suite/parse-names (:variants opts)))
+                      :skipped-suites skipped-suites}]
             (reset! known {:run run :stack stack-id :agent agent})
             (cond
               dry-run?
               (r/map-ok (stacks/plan ctx' {:stack stack-id :run run :extra extra})
-                        (fn [p] {:run run :stack stack-id :dry-run? true :reused? reuse? :cells cells
-                                 :plan (:diff p) :text (:text p)
-                                 :runners (mapv shown-spec specs)}))
+                        (fn [p] (cond-> {:run run :stack stack-id :dry-run? true :reused? reuse? :cells cells
+                                         :plan (:diff p) :text (:text p)
+                                         :runners (mapv shown-spec specs)}
+                                  (seq skipped-suites) (assoc :skipped-suites skipped-suites))))
 
               reuse?
               (on-reused-run! ctx' info plan specs)

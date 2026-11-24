@@ -626,6 +626,31 @@
         "a suite without variants runs once")
     (is (= {"*" ["x"]} (:variants (suite/expand-matrix ss projects {:suites "c" :variants "x"}))))))
 
+(deftest r3-m2-an-implicitly-selected-suite-without-the-variant-is-skipped-not-refused
+  (let [ss {"a" {:suite/id "a" :suite/command "t" :suite/projects ["shop"] :suite/variants {"on" {} "off" {}}}
+            "b" {:suite/id "b" :suite/command "t" :suite/projects ["shop"] :suite/variants {"off" {}}}
+            "c" {:suite/id "c" :suite/command "t" :suite/projects ["shop"]}}]
+    (testing "no suites filter: b lacks `on`, is left out and listed; a and c run"
+      (is (= [{:suite/id "a" :project "shop" :variant "on"} {:suite/id "c" :project "shop"}]
+             (:ok (suite/expand-matrix ss projects {:variants "on"}))))
+      (is (= [{:suite/id "b" :reason :variants/not-declared :missing ["on"]}]
+             (suite/skipped-suites ss {:variants "on"}))))
+    (testing "b named explicitly: still refused, as before"
+      (let [res (suite/expand-matrix ss projects {:suites "a,b" :variants "on"})]
+        (is (= :compose/unknown-names (:error res)))
+        (is (= {"b" ["on"]} (:variants res))))
+      (is (= [] (suite/skipped-suites ss {:suites "a,b" :variants "on"})) "a named suite is never skipped"))
+    (testing "every implicit suite with variants lacks it: nothing runs, and the answer says why"
+      (let [res (suite/expand-matrix (dissoc ss "a") projects {:variants "on"})]
+        (is (r/err? res) "never a green matrix of only the variant-less suite")
+        (is (= :compose/empty-matrix (:error res)))
+        (is (= :variants/every-suite-skipped (:reason res)))
+        (is (= ["on"] (:variants res)))
+        (is (= [{:suite/id "b" :reason :variants/not-declared :missing ["on"]}] (:skipped-suites res)))))
+    (testing "no variants filter: nothing is skipped"
+      (is (= [] (suite/skipped-suites ss {})))
+      (is (= 4 (count (:ok (suite/expand-matrix ss projects {}))))))))
+
 (defspec every-requested-suite-is-a-cell-or-the-call-is-refused 300
   (prop/for-all [decl (gen/vector (gen/set (gen/elements ["on" "off" "x"])) 1 4)
                  req (gen/set (gen/elements ["on" "off" "x" "y"]))]
@@ -668,7 +693,12 @@
   (is (= [{:suite/id "e2e" :project "web" :variant "on"} {:suite/id "smoke" :project "web"}]
          (:ok (suite/expand-matrix variant-suites projects {:projects "web" :variants "on"})))
       "a variants filter leaves a suite without variants alone")
-  (is (= {"e2e" ["x"]} (:variants (suite/expand-matrix variant-suites projects {:variants "on,x"}))))
+  (is (= {"e2e" ["x"]} (:variants (suite/expand-matrix variant-suites projects {:suites "e2e,smoke" :variants "on,x"})))
+      "a named suite lacking a requested variant refuses the call")
+  (let [res (suite/expand-matrix variant-suites projects {:variants "on,x"})]
+    (is (= [:compose/empty-matrix :variants/every-suite-skipped] [(:error res) (:reason res)])
+        "implicitly selected, e2e is skipped; only the variant-less smoke is left, so nothing runs")
+    (is (= [{:suite/id "e2e" :reason :variants/not-declared :missing ["x"]}] (:skipped-suites res))))
   (let [spec (:ok (suite/runner-spec (ctx :suites variant-suites) {:suite/id "e2e" :project "web" :variant "on"}))]
     (is (nil? (m/explain suite/RunnerSpec spec)))
     (is (= "e2e@on/web" (:test-id spec)))

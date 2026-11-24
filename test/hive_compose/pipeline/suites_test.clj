@@ -192,6 +192,28 @@
             res (suites/test! c3 {:suites "load,smoke" :variants "reverse-on"})]
         (is (= {"smoke" ["reverse-on"]} (:variants res)) (pr-str res))
         (is (empty? (sr/suite-runs (:suite-runner c3))))))
+    (testing "r3-m2: with no suites filter the same smoke is only implied: skipped and listed, load runs"
+      (let [c5 (-> c
+                   (assoc :suite-runner (sr/suite-runner {}))
+                   (assoc-in [:settings :compose/suites "smoke" :suite/variants] {"only-off" {}}))
+            res (suites/test! c5 {:variants "reverse-on"})]
+        (is (= :passed (get-in res [:ok :status])) (pr-str res))
+        (is (= ["load@reverse-on/shop"] (mapv :test-id (sr/suite-runs (:suite-runner c5)))))
+        (is (= [{:suite/id "smoke" :reason :variants/not-declared :missing ["reverse-on"]}]
+               (get-in res [:ok :skipped-suites])))
+        (is (= (get-in res [:ok :skipped-suites])
+               (get-in (suites/test! c5 {:variants "reverse-on" :dry-run? true}) [:ok :skipped-suites]))
+            "a dry run names them too")))
+    (testing "r3-m2: every implied suite lacks the variant: refused, nothing ran, and why"
+      (let [c6 (-> c
+                   (assoc :suite-runner (sr/suite-runner {}))
+                   (assoc-in [:settings :compose/suites "smoke" :suite/variants] {"only-off" {}}))
+            res (suites/test! c6 {:variants "only-on"})]
+        (is (r/err? res) "never a green answer with zero cells")
+        (is (= [:compose/empty-matrix :variants/every-suite-skipped] [(:error res) (:reason res)]) (pr-str res))
+        (is (= #{"load" "smoke"} (set (map :suite/id (:skipped-suites res)))))
+        (is (empty? (sr/suite-runs (:suite-runner c6))))
+        (is (empty? (:stacks @(:state c6))) "no stack came up")))
     (testing "a suite without variants under a variants filter runs once and says so"
       (let [c4 (assoc c :suite-runner (sr/suite-runner {}))
             res (suites/test! c4 {:suites "load,smoke" :projects "shop" :variants "reverse-on"})

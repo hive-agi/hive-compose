@@ -92,6 +92,47 @@
                          (str/join ", " (for [[s ps] bad-suite-projects]
                                           (str s " -> " (str/join "," ps)))))))))
 
+(def SkippedSuite
+  "A suite left out of a matrix: it was only implicitly selected (no `suites`
+   filter) and declares variants, but not every requested one."
+  [:map [:suite/id :string] [:reason [:enum :variants/not-declared]] [:missing [:vector :string]]])
+
+(defn variant-selection
+  "{:kept [suite id] :skipped [SkippedSuite] :missing {suite [variant]}}:
+   which of `suite-ids` a call with `variant-filter` (parse-names, nil for
+   none) keeps. A suite without variants is always kept (it runs once). A
+   suite that declares variants but lacks a requested one is, when the
+   caller NAMED it (`named?`), listed under :missing (the call is refused);
+   when it was only implicitly selected (no suites filter), it is left out of
+   the run and listed under :skipped with reason :variants/not-declared."
+  [suites suite-ids variant-filter named?]
+  (reduce (fn [acc id]
+            (let [vs (get-in suites [id :suite/variants])
+                  missing (when variant-filter (vec (remove #(contains? vs %) variant-filter)))]
+              (cond
+                (not (and (seq vs) (seq missing))) (update acc :kept conj id)
+                named? (assoc-in acc [:missing id] missing)
+                :else (update acc :skipped conj {:suite/id id :reason :variants/not-declared :missing missing}))))
+          {:kept [] :skipped [] :missing {}}
+          suite-ids))
+
+(m/=> variant-selection [:=> [:cat :map [:sequential :string] [:maybe [:vector :string]] :boolean]
+                         [:map [:kept [:vector :string]] [:skipped [:vector SkippedSuite]]
+                          [:missing [:map-of :string [:vector :string]]]]])
+
+(defn skipped-suites
+  "[SkippedSuite]: the suites `expand-matrix` leaves out of the matrix of
+   `suites` under `filters` ({:suites :variants}): with no suites filter and
+   a variants filter, every suite that declares variants but not each
+   requested one. Empty otherwise (a named suite lacking a variant is refused
+   by expand-matrix instead)."
+  [suites filters]
+  (let [suite-filter (parse-names (:suites filters))]
+    (:skipped (variant-selection suites (or suite-filter (vec (sort (keys suites))))
+                                 (parse-names (:variants filters)) (some? suite-filter)))))
+
+(m/=> skipped-suites [:=> [:cat :map :map] [:vector SkippedSuite]])
+
 (defn expand-matrix
   "Result<[{:suite/id :project :variant?}]>: the cells of `suites` ({id Suite})
    over `projects` ({id Project}), sorted by suite, then variant, then project.
@@ -103,9 +144,15 @@
    variant (`:variant` its name), each a cell of its own; the variants filter
    narrows those, and leaves a suite without variants alone (it runs once).
 
-   No selected suite ever vanishes: with a variants filter, every selected
-   suite that declares variants must declare EVERY requested one, else the
-   call is refused naming the missing ones per suite.
+   No NAMED suite ever vanishes: with a variants filter, every suite the
+   suites filter names that declares variants must declare EVERY requested
+   one, else the call is refused naming the missing ones per suite. With no
+   suites filter a suite is only implicitly selected: one that declares
+   variants but not every requested one is left out of the matrix
+   (`skipped-suites` lists it, reason :variants/not-declared), never a
+   refusal. When that leaves no suite running a requested variant, the call
+   is :compose/empty-matrix with :reason :variants/every-suite-skipped and
+   the :skipped-suites: nothing ran, so it is never a green with zero cells.
 
    Errors: :compose/unknown-names when a filter or a selected suite's
    `:suite/projects` names a suite or project that does not exist, or a
@@ -126,24 +173,32 @@
                                          (let [bad (unknown projects (get-in suites [id :suite/projects]))]
                                            (when (seq bad) [id bad]))))
                                  (remove (set bad-suites) suite-ids))
-        ;; every selected suite that declares variants must keep at least one
-        ;; under the filter: no selected suite ever vanishes from the matrix.
-        ;; {suite [requested variant it does not declare]}
-        bad-variants (when variant-filter
-                       (into (sorted-map)
-                             (keep (fn [id]
-                                     (let [vs (get-in suites [id :suite/variants])
-                                           missing (vec (remove #(contains? vs %) variant-filter))]
-                                       (when (and (seq vs) (seq missing))
-                                         [id missing]))))
-                             (remove (set bad-suites) suite-ids)))
+        ;; a NAMED suite that declares variants but lacks a requested one
+        ;; refuses the call; an implicitly selected one is left out and
+        ;; listed (`variant-selection`)
+        {:keys [kept skipped missing]} (variant-selection suites (remove (set bad-suites) suite-ids)
+                                                          variant-filter (some? suite-filter))
+        bad-variants (into (sorted-map) missing)
         ;; a requested variant no selected suite declares at all
         declared (into #{} (mapcat #(keys (get-in suites [% :suite/variants]))) suite-ids)
         undeclared (unknown declared variant-filter)
+        ;; every implicitly selected suite with variants was left out: nothing
+        ;; left in the matrix runs a requested variant
+        none-left? (boolean (and variant-filter (seq skipped) (empty? bad-variants)
+                                 (not-any? #(seq (get-in suites [% :suite/variants])) kept)))
         bad-variants (cond-> bad-variants
-                       (and (seq undeclared) (empty? bad-variants))
+                       (and (seq undeclared) (empty? bad-variants) (not none-left?))
                        (assoc "*" undeclared))]
-    (if (or (seq bad-suites) (seq bad-projects) (seq bad-suite-projects) (seq bad-variants))
+    (cond
+      none-left?
+      (r/err :compose/empty-matrix
+             {:reason :variants/every-suite-skipped
+              :variants variant-filter
+              :skipped-suites skipped
+              :message (str "no suite declares every requested variant ("
+                            (str/join ", " variant-filter) "); nothing ran")})
+
+      (or (seq bad-suites) (seq bad-projects) (seq bad-suite-projects) (seq bad-variants))
       (r/err :compose/unknown-names
              (cond-> {:message (unknown-message bad-suites bad-projects bad-suite-projects
                                                 (for [[s vs] bad-variants]
@@ -152,7 +207,9 @@
                (seq bad-projects) (assoc :projects bad-projects)
                (seq bad-suite-projects) (assoc :suite-projects bad-suite-projects)
                (seq bad-variants) (assoc :variants bad-variants)))
-      (let [cells (vec (for [sid suite-ids
+
+      :else
+      (let [cells (vec (for [sid kept
                              :let [own (get-in suites [sid :suite/projects])
                                    ps (cond->> (if own (set own) (set (keys projects)))
                                         project-filter (filter (set project-filter)))
@@ -172,6 +229,8 @@
                                         (when project-filter (str " (" (str/join ", " project-filter) ")"))
                                         (when variant-filter (str " and variants (" (str/join ", " variant-filter) ")")))}
                    variant-filter (assoc :variants variant-filter))))))))
+
+(m/=> expand-matrix [:=> [:cat [:maybe :map] [:maybe :map] [:maybe :map]] :map])
 
 ;; ---------------------------------------------------------------------------
 ;; (b) Union stack
