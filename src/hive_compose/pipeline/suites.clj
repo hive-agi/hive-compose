@@ -145,9 +145,10 @@
    `:collect-from`, checked safe), with the suite consumer's wiring env, a
    deadline always set, and the cell's `:verdict-policy`
    (promote.suite/verdict-policy of its suite and the call's `skip-fails?`)."
-  [ctx sctx wirings skip-fails? cell]
+  [ctx sctx wirings skip-fails? reach cell]
   (let [w (get wirings (suite/suite-consumer (:suite/id cell)))]
-    (r/let-ok [spec (suite/runner-spec (assoc sctx :wiring-env (:wiring/env w)) cell)
+    (r/let-ok [reachable (reach cell)
+               spec (suite/runner-spec (assoc sctx :wiring-env (:wiring/env w) :reachable reachable) cell)
                spec (checked-collect-from ctx spec)]
       (r/ok (-> spec
                 (update :timeout-ms (fnil identity default-cell-timeout-ms))
@@ -165,6 +166,24 @@
       {:stack/id (:stack/id entry)
        :stack/consumers (vec (sort (filter stack-run/container-consumer?
                                            (keys (get-in entry [:plan :stack/consumers])))))}))
+
+(defn- reach-fn
+  "(fn [cell]) -> Result<[{:name :ports}]-or-nil>: what the CONTAINER runner
+   of `cell` reaches by DNS name in StackPlan `sp` (stacks/reachable over the
+   view network of its project and, for a suite with needs, of its own
+   consumer), from the engine's compose model, read once per network set; nil
+   for a host command, which gets no endpoint env."
+  [ctx sp]
+  (let [cache (atom {})]
+    (fn [{sid :suite/id project :project}]
+      (let [suite (get (suites-of ctx) sid)]
+        (if-not (:suite/image suite)
+          (r/ok nil)
+          (let [cs (cond-> [project] (seq (:suite/needs suite)) (conj (suite/suite-consumer sid)))]
+            (or (get @cache cs)
+                (let [x (stacks/reachable ctx sp cs)]
+                  (swap! cache assoc cs x)
+                  x))))))))
 
 (defn- plan-matrix
   "Result<{:run :reuse? :stack :cells :extra :resolution :wirings :plan :specs :ctx}>:
@@ -189,7 +208,9 @@
                       (suite/union-needs (suites-of ctx) (projects-of ctx) cells))
           ctx' (with-matrix-stack ctx stack)]
       (r/let-ok [{:keys [resolution wirings plan]} (stacks/resolve-plan ctx' (:stack/id stack) rid extra)
-                 specs (all-ok #(cell-spec ctx (spec-ctx ctx rid resolution) wirings skip-fails? %) cells)]
+                 specs (all-ok #(cell-spec ctx (spec-ctx ctx rid resolution) wirings skip-fails?
+                                           (reach-fn ctx' plan) %)
+                               cells)]
         (r/ok {:run rid :reuse? reuse? :stack stack :cells cells :extra extra :resolution resolution
                :wirings wirings :plan plan :specs specs :ctx ctx'})))))
 

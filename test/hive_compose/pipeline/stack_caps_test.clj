@@ -236,8 +236,8 @@
     (is (contains? (:stacks @(:state c)) billing))))
 
 (deftest service-facts-parse
-  (is (= {"a" {:image "eclipse-temurin:21" :java-tool-options "-Xmx1g" :mem-limit 1073741824}
-          "b" {:image "postgres:16" :mem-limit "512m"}}
+  (is (= {"a" {:image "eclipse-temurin:21" :ports [] :java-tool-options "-Xmx1g" :mem-limit 1073741824}
+          "b" {:image "postgres:16" :ports [] :mem-limit "512m"}}
          (cli/service-facts
           "{\"services\":{\"a\":{\"image\":\"eclipse-temurin:21\",\"mem_limit\":1073741824,\"environment\":{\"JAVA_TOOL_OPTIONS\":\"-Xmx1g\"}},\"b\":{\"image\":\"postgres:16\",\"deploy\":{\"resources\":{\"limits\":{\"memory\":\"512m\"}}},\"environment\":[\"X=1\"]}}}"
           ["a" "b" "c"]))))

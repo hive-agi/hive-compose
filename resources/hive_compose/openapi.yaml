@@ -1065,7 +1065,10 @@ paths:
         each waited '
       description: 'run a stack (:compose/stacks): resolve capabilities, start shared and private instances in order,
         each waited and health-gated, join them to each consumer''s view network hive-<run>-<consumer>, then start
-        the consumers with their wiring env. stack; run (default <stack><6 hex>); wait (default true)'
+        the consumers with their wiring env. Refused before anything starts (compose/exclusive-capability, naming
+        the capability, its provider and the consumers) when a need would share an :exclusive? capability (:project/provides
+        {cap {:exclusive? true}}, registration state such as one webhook URL): give each consumer its own instance
+        with :share? false on its need. stack; run (default <stack><6 hex>); wait (default true)'
       tags:
       - stacks
       x-hive-call-op: stack-up
@@ -1210,8 +1213,10 @@ paths:
   /v1/plan:
     post:
       operationId: plan
-      summary: what stack-up would start, share or find running (terraform-plan style)
-      description: what stack-up would start, share or find running (terraform-plan style). stack; run
+      summary: what stack-up would start, share or find running (terraform-plan style); answers the same refusals
+        stack-up wo
+      description: what stack-up would start, share or find running (terraform-plan style); answers the same refusals
+        stack-up would (compose/exclusive-capability for a shared :exclusive? capability). stack; run
       tags:
       - stacks
       x-hive-call-op: plan
@@ -1325,7 +1330,15 @@ paths:
         failed, 2 something could not run. A cell passes only when its runner exited 0 and its report parsed: an
         unparsable report is could-not-run; a container suite, or one that declares :suite/reports-dir or :suite/report-format,
         must leave a report with at least one case unless :suite/report-required? false. Every case is listed with
-        id, status and time; a could-not-run cell carries :reason and, when known, :service'
+        id, status and time; a could-not-run cell carries :reason and, when known, :service. ENDPOINTS: a CONTAINER
+        runner (:suite/image) gets, for every service of the project under test and every instance alias on its
+        network, HIVE_ENDPOINT_<SERVICE>=http://<name>:<container port> (first port; HIVE_ENDPOINT_<SERVICE>_<PORT>
+        for the others; ports from the compose model) and HIVE_ENDPOINTS (JSON map); :suite/endpoints {VAR {service,
+        port?, scheme?, path?}} names its own variables, an entry naming an unknown service or port is refused at
+        plan time (compose/unknown-endpoint), two services mapping to one variable is compose/endpoint-collision;
+        :suite/env wins over both; dry_run shows them under each runner''s :endpoints. A HOST-command runner gets
+        no endpoint variables yet (published host ports per run come after the isolated-run PR) and may not declare
+        :suite/endpoints. An :exclusive? capability shared by the matrix is refused (compose/exclusive-capability)'
       tags:
       - stacks
       x-hive-call-op: test
@@ -2441,6 +2454,8 @@ components:
                     jvm?:
                       type: boolean
                   additionalProperties: false
+              exclusive?:
+                type: boolean
               description:
                 type: string
             required:
@@ -2543,6 +2558,8 @@ components:
               jvm?:
                 type: boolean
             additionalProperties: false
+        exclusive?:
+          type: boolean
         description:
           type: string
       required:
@@ -2604,6 +2621,8 @@ components:
                 jvm?:
                   type: boolean
               additionalProperties: false
+          exclusive?:
+            type: boolean
           description:
             type: string
         required:
@@ -2931,6 +2950,8 @@ components:
                           jvm?:
                             type: boolean
                         additionalProperties: false
+                    exclusive?:
+                      type: boolean
                     description:
                       type: string
                   required:
@@ -3423,6 +3444,27 @@ components:
                         required:
                         - pass
                         additionalProperties: false
+                endpoints:
+                  type: object
+                  additionalProperties:
+                    type: object
+                    properties:
+                      service:
+                        type: string
+                        minLength: 1
+                      port:
+                        type: integer
+                        minimum: 1
+                        maximum: 65535
+                      scheme:
+                        type: string
+                        pattern: ^[a-z][a-z0-9+.-]*\z
+                      path:
+                        type: string
+                        pattern: ^/.*\z
+                    required:
+                    - service
+                    additionalProperties: false
                 description:
                   type: string
               required:
@@ -3700,6 +3742,27 @@ components:
                   required:
                   - pass
                   additionalProperties: false
+          endpoints:
+            type: object
+            additionalProperties:
+              type: object
+              properties:
+                service:
+                  type: string
+                  minLength: 1
+                port:
+                  type: integer
+                  minimum: 1
+                  maximum: 65535
+                scheme:
+                  type: string
+                  pattern: ^[a-z][a-z0-9+.-]*\z
+                path:
+                  type: string
+                  pattern: ^/.*\z
+              required:
+              - service
+              additionalProperties: false
           description:
             type: string
         required:
@@ -3980,12 +4043,14 @@ components:
       enum:
       - compose/alias-clash
       - compose/alias-shadows-service
+      - compose/ambiguous-provider
       - compose/api-bind-failed
       - compose/attach-threw
       - compose/bundle-unwritable
       - compose/cell-threw
       - compose/claim-ttl-over-max
       - compose/command-failed
+      - compose/conflicting-pins
       - compose/consumer-name-collision
       - compose/data-exec-unsupported
       - compose/data-phase-threw
@@ -3994,7 +4059,9 @@ components:
       - compose/dependency-cycle
       - compose/dispatch-threw
       - compose/empty-matrix
+      - compose/endpoint-collision
       - compose/env-collision
+      - compose/exclusive-capability
       - compose/faults-alias-clash
       - compose/faults-invalid-toxic
       - compose/faults-missing-port
@@ -4007,6 +4074,7 @@ components:
       - compose/history-unreadable
       - compose/history-unwritable
       - compose/holders-disagree
+      - compose/incompatible-version
       - compose/inconsistent-resolution
       - compose/instance-not-ready
       - compose/instance-unhealthy
@@ -4040,6 +4108,7 @@ components:
       - compose/no-container
       - compose/no-history
       - compose/no-projects
+      - compose/no-provider
       - compose/no-results
       - compose/no-runs
       - compose/no-suite-runner
@@ -4095,6 +4164,7 @@ components:
       - compose/unknown-command
       - compose/unknown-consumer
       - compose/unknown-data-service
+      - compose/unknown-endpoint
       - compose/unknown-instance
       - compose/unknown-names
       - compose/unknown-profile

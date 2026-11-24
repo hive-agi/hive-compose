@@ -301,6 +301,50 @@
       (port/-closure engine (assoc whole :profile/services (vec names))))))
 
 ;; ---------------------------------------------------------------------------
+;; what a container on a consumer's view network reaches (request 4a)
+
+(defn- container-ports-of
+  "Result<{service [port]-or-nil}> of `services` of project `proj`: the
+   container ports its compose model declares (IServiceImages :ports), nil
+   per service when the engine cannot tell."
+  [engine proj services]
+  (if (and (seq services) proj (satisfies? port/IServiceImages engine))
+    (r/map-ok (port/-service-facts engine (target/project-profile proj) (vec services))
+              (fn [facts] (into {} (map (fn [s] [s (get-in facts [s :ports])])) services)))
+    (r/ok (zipmap services (repeat nil)))))
+
+(defn reachable
+  "Result<[{:name :ports}]>: what a container on the view networks of
+   `consumers` (in StackPlan `sp`) reaches by DNS name: every service of a
+   container consumer's own project (`consumer-services`), and every
+   instance alias attached to a consumer's network, each with the container
+   ports its compose model declares (an instance's: its service's, else its
+   Provide's `:port`; nil when nothing tells). Read from the engine as `plan`
+   reads it; nothing starts."
+  [ctx sp consumers]
+  (let [engine (:engine ctx)]
+    (r/map-ok
+     (all-ok (fn [c]
+               (r/let-ok [own (if (run/container-consumer? c)
+                                (let [proj (project-of ctx (run/consumer-project-id c))]
+                                  (r/let-ok [svcs (consumer-services engine proj c)
+                                             ports (container-ports-of engine proj svcs)]
+                                    (r/ok (for [s svcs] {:name s :ports (get ports s)}))))
+                                (r/ok []))
+                          attached (all-ok (fn [{:keys [instance aliases]}]
+                                             (let [ip (get-in sp [:stack/instances instance])
+                                                   proj (project-of ctx (:instance/provider ip))
+                                                   provide (get-in proj [:project/provides (:instance/capability ip)])]
+                                               (r/map-ok (container-ports-of engine proj [(:instance/service ip)])
+                                                         (fn [m] (let [ps (or (get m (:instance/service ip))
+                                                                              (some-> (:port provide) vector))]
+                                                                   (for [a aliases] {:name a :ports ps}))))))
+                                           (get-in sp [:stack/consumers c :consumer/attach]))]
+                 (r/ok (concat own (apply concat attached)))))
+             consumers)
+     #(vec (apply concat %)))))
+
+;; ---------------------------------------------------------------------------
 ;; up
 
 (defn- wait-timeout-s [ctx]

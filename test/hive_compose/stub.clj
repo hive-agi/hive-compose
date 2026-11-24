@@ -418,6 +418,18 @@
               (r/ok {:exit 0 :out ""})))))))
 
 (extend-type StubEngine
+  port/IServiceImages
+  ;; As `config --format json`: the facts of each named service the model
+  ;; gives an :image or :ports ({service {:image s :ports [p]}}); a service
+  ;; with neither is left out (the engine cannot tell), as before.
+  (-service-facts [{:keys [world]} p services]
+    (or (fault world :service-facts)
+        (let [model (get-in @world [:projects (profile/project p)])]
+          (r/ok (into (sorted-map)
+                      (for [s services
+                            :let [m (get model s)]
+                            :when (or (:image m) (:ports m))]
+                        [s (cond-> {:image (str (:image m "")) :ports (vec (:ports m []))})]))))))
   port/IDirProbe
   ;; every dir exists unless `remove-dir!` named it
   (-dir-exists? [{:keys [world]} dir] (not (contains? (:missing-dirs @world #{}) dir))))

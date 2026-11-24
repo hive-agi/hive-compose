@@ -250,12 +250,27 @@
   "Full ids of every running container the daemon knows, any project."
   ["docker" "ps" "-q" "--no-trunc"])
 
+(defn container-ports
+  "[port] a service of a `config --format json` document declares inside its
+   container: each `ports` entry's target (long form, as `config` normalises
+   it; a short \"host:container[/proto]\" string too), then each `expose`
+   entry (a range \"8000-8002\" gives its first port), distinct, in file
+   order. Pure."
+  [m]
+  (let [num (fn [v] (cond (int? v) (long v)
+                          (string? v) (some-> (re-find #"^\d+" v) Long/parseLong)
+                          :else nil))
+        short-target (fn [s] (num (last (str/split (first (str/split s #"/")) #":"))))]
+    (vec (distinct (concat (keep (fn [p] (if (map? p) (num (get p "target")) (short-target (str p))))
+                                 (get m "ports"))
+                           (keep num (get m "expose")))))))
+
 (defn service-facts
-  "{service {:image :java-tool-options :mem-limit}} of `services` in a
-   `config --format json` document: the image each runs, the
-   JAVA_TOOL_OPTIONS its file sets (environment as a map or a list of
-   VAR=value) and its own memory limit (mem_limit or
-   deploy.resources.limits.memory), when set. Pure."
+  "{service {:image :ports :java-tool-options :mem-limit}} of `services` in a
+   `config --format json` document: the image each runs, the container
+   ports it declares (`container-ports`), the JAVA_TOOL_OPTIONS its file
+   sets (environment as a map or a list of VAR=value) and its own memory
+   limit (mem_limit or deploy.resources.limits.memory), when set. Pure."
   [s services]
   (let [svcs (get (json/read-str s) "services")
         jto (fn [envm] (cond
@@ -268,7 +283,7 @@
                 :let [m (get svcs sv)]
                 :when m]
             [sv (let [lim (or (get m "mem_limit") (get-in m ["deploy" "resources" "limits" "memory"]))]
-                  (cond-> {:image (str (get m "image" ""))}
+                  (cond-> {:image (str (get m "image" "")) :ports (container-ports m)}
                     (string? (jto (get m "environment"))) (assoc :java-tool-options (jto (get m "environment")))
                     (some? lim) (assoc :mem-limit (if (number? lim) (long lim) (str lim)))))]))))
 

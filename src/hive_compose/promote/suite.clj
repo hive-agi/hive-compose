@@ -22,7 +22,8 @@
    TAP. No IO and no randomness here: trace ids come from an injected id
    source, and the OTLP env from an injected fn (`hive-compose.promote.otel/otlp-env`
    as data). Every entry point that can fail answers a hive-dsl Result."
-  (:require [clojure.string :as str]
+  (:require [clojure.data.json :as json]
+            [clojure.string :as str]
             [hive-compose.promote.otel :as otel]
             [hive-compose.schema :as schema]
             [hive-dsl.result :as r]
@@ -335,6 +336,109 @@
   (str "hive-" run "-" (schema/slug sid) "-" (schema/slug project) "-"
        (format "%08x" (bit-and (hash [sid project]) 0xffffffff))))
 
+;; ---------------------------------------------------------------------------
+;; Endpoint env (request 4a, F4): what a CONTAINER runner can reach, by name
+
+(def endpoint-prefix "HIVE_ENDPOINT_")
+
+(def endpoints-var
+  "The JSON map of every generated endpoint:
+   {\"<name>\": {\"url\": first, \"ports\": {\"<port>\": url}}}."
+  "HIVE_ENDPOINTS")
+
+(def default-endpoint-scheme "http")
+
+(defn endpoint-var
+  "`HIVE_ENDPOINT_<NAME>` of DNS name `name` (a service or an instance alias),
+   upper-cased with every char outside [A-Z0-9] made `_`; with `port`,
+   `HIVE_ENDPOINT_<NAME>_<PORT>`. Lossy (`a-b` and `a.b` map alike), so
+   `endpoint-env` refuses a collision."
+  ([name] (str endpoint-prefix (str/replace (str/upper-case (str name)) #"[^A-Z0-9]" "_")))
+  ([name port] (str (endpoint-var name) "_" port)))
+
+(defn- endpoint-url [scheme host port path]
+  (str scheme "://" host ":" port path))
+
+(defn reachable-names
+  "{name [port]} of `reachable` ([{:name :ports}], what the runner's
+   networks answer), one entry per DNS name, its ports in first-seen order."
+  [reachable]
+  (reduce (fn [acc {:keys [name ports]}]
+            ;; nil ports: the engine cannot tell (no IServiceImages); kept nil
+            ;; unless another entry of the name knows them
+            (update acc name #(if (and (nil? %) (nil? ports)) nil (vec (distinct (concat % ports))))))
+          (sorted-map) reachable))
+
+(defn- declared-problem
+  "Why declared endpoint `[var {:service :port}]` names nothing the runner
+   reaches, or nil. A port is checked only against ports the engine knows."
+  [names [var {:keys [service port]}]]
+  (let [ports (get names service)]
+    (cond
+      (not (contains? names service)) {:var var :service service :problem :unknown-service}
+      (and port (some? ports) (not (some #{port} ports))) {:var var :service service :port port :problem :unknown-port}
+      (and (nil? port) (empty? ports)) {:var var :service service :problem :no-port})))
+
+(defn endpoint-env
+  "Result<{:env Env :endpoints {VAR url}}>: the endpoint variables of a
+   container runner that reaches `reachable` ([{:name :ports}]: the services
+   of the project under test and the instance aliases on its networks, each
+   with its declared container ports, first first).
+
+   Generated: per name with ports, `HIVE_ENDPOINT_<NAME>` = `http://<name>:<first
+   port>` and `HIVE_ENDPOINT_<NAME>_<PORT>` for every other port, plus
+   `HIVE_ENDPOINTS` (JSON, see `endpoints-var`). Two (name, port) pairs that
+   map to one variable are :compose/endpoint-collision, never an overwrite.
+
+   Declared (`declared`, a suite's `:suite/endpoints` {VAR {:service :port?
+   :scheme? :path?}}): VAR = `<scheme>://<service>:<port><path>`, port
+   default the first, scheme default http, over the generated ones. An entry
+   naming a service the runner does not reach, a port that service does not
+   declare, or a service with no port and no `:port`, is
+   :compose/unknown-endpoint listing every such entry and what is known.
+   `:endpoints` is the generated and declared variables, JSON map aside."
+  [reachable declared]
+  (let [names (reachable-names reachable)
+        gen (for [[n ports] names
+                  [i p] (map-indexed vector ports)]
+              {:var (if (zero? i) (endpoint-var n) (endpoint-var n p)) :name n :port p
+               :url (endpoint-url default-endpoint-scheme n p "")})
+        clash (->> gen (group-by :var) (filter #(< 1 (count (val %)))) (sort-by key) first)
+        bad (vec (keep #(declared-problem names %) (sort-by key declared)))]
+    (cond
+      clash
+      (r/err :compose/endpoint-collision
+             {:var (key clash)
+              :services (vec (for [{:keys [name port]} (val clash)] {:name name :port port}))
+              :message (str (str/join ", " (map #(str (:name %) ":" (:port %)) (val clash)))
+                            " all map to " (key clash))
+              :hint "rename one of those services, or read them through :suite/endpoints variables of your own"})
+
+      (seq bad)
+      (r/err :compose/unknown-endpoint
+             {:endpoints bad
+              :known names
+              :message (str "suite endpoint(s) name nothing the runner reaches: "
+                            (str/join ", " (map #(str (:var %) " -> " (:service %) (when (:port %) (str ":" (:port %)))) bad)))
+              :hint "a :suite/endpoints entry names a service of the project under test or an instance alias on its network, and one of its declared container ports"})
+
+      :else
+      (let [generated (into (sorted-map) (map (juxt :var :url)) gen)
+            own (into (sorted-map)
+                      (for [[v {:keys [service port scheme path]}] declared]
+                        [v (endpoint-url (or scheme default-endpoint-scheme) service
+                                         (or port (first (get names service))) (or path ""))]))
+            json (when (seq gen)
+                   (json/write-str (into (sorted-map)
+                                         (for [[n ports] names :when (seq ports)]
+                                           [n {"url" (endpoint-url default-endpoint-scheme n (first ports) "")
+                                               "ports" (into (sorted-map)
+                                                             (for [p ports]
+                                                               [(str p) (endpoint-url default-endpoint-scheme n p "")]))}]))
+                                   :escape-slash false))]
+        (r/ok {:env (cond-> (merge generated own) json (assoc endpoints-var json))
+               :endpoints (merge generated own)})))))
+
 (defn runner-spec
   "Result<RunnerSpec> of `cell` in run `run`.
 
@@ -348,6 +452,13 @@
                  i.e. `hive-compose.promote.otel/otlp-env`; nil injects no OTLP
      :merge-resource-attributes  optional, see `layer-env`
      :wiring-env optional Env of the suite consumer's wiring (hc-5)
+     :reachable  optional [{:name :ports}]: what a CONTAINER runner reaches
+                 by DNS name on its networks (the project's services, the
+                 instance aliases), each with its container ports; becomes
+                 its endpoint env (`endpoint-env`), above the wiring and
+                 below `:suite/env`, and :endpoints {VAR url} on the spec.
+                 A host command gets none (and may not declare
+                 `:suite/endpoints`: published host ports come later)
      :default-resources optional, `:compose/default-resources`
 
    A suite with `:suite/image` gives a container:
@@ -415,13 +526,25 @@
             suite-net (when (seq (:suite/needs suite)) (schema/view-network run (suite-consumer sid)))
             resources (or (:suite/resources suite) (:default-resources ctx))
             tid (test-id cell)]
-        (r/let-ok [tp (traceparent id-source)
+        (r/let-ok [eps (cond
+                         container? (let [e (endpoint-env (:reachable ctx) (:suite/endpoints suite))]
+                                      (cond-> e (r/err? e) (assoc :suite sid :project project)))
+                         (seq (:suite/endpoints suite))
+                         (r/err :compose/invalid-param
+                                {:param "suite/endpoints" :suite sid
+                                 :message (str "suite " sid " is a host command: :suite/endpoints is for a container "
+                                               "runner (:suite/image), which reaches the run's services by name")
+                                 :hint (str "host runners get no endpoint variables yet (published host ports "
+                                            "per run come after the isolated-run PR); use a container suite or :suite/env")})
+                         :else (r/ok nil))
+                   tp (traceparent id-source)
                    otlp-vars (otlp (:otlp-env ctx) {:run-id run
                                                     :service (str "suite-" sid)
                                                     :test-id tid
                                                     :side (if container? :container :host)})]
           (let [variant (:variant cell)
-                env (layer-env {:wiring wiring-env
+                ;; endpoints over the wiring, under the suite's own env
+                env (layer-env {:wiring (merge wiring-env (:env eps))
                                 :otlp otlp-vars
                                 ;; a variant's env goes over the suite's own
                                 :suite-env (merge (:suite/env suite)
@@ -443,6 +566,7 @@
                                 :env (into (sorted-map) env)
                                 :reports-dir state-reports
                                 :report-format (:suite/report-format suite :auto)}
+                         (seq (:endpoints eps)) (assoc :endpoints (into (sorted-map) (:endpoints eps)))
                          (:suite/timeout-ms suite) (assoc :timeout-ms (:suite/timeout-ms suite))
                          resources (assoc :resources resources)
                          collect-from (assoc :collect-from collect-from))
@@ -491,6 +615,8 @@
     [:network {:optional true} :string]
     [:extra-networks {:optional true} [:vector :string]]
     [:collect-from {:optional true} :string]
+    ;; the endpoint variables a container runner got ({VAR url}, `endpoint-env`)
+    [:endpoints {:optional true} [:map-of :string :string]]
     [:labels {:optional true} [:map-of :string :string]]]
    [:fn {:error/message "a container has an image, mounts and a network; a command has a command"}
     (fn [s] (case (:runner s)

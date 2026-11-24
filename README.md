@@ -297,6 +297,34 @@ project, which other runs and sections reach too), is refused by `plan`,
 the `:consumers` that would share it and the fix in `:hint`. hive-compose
 never makes the need private on its own.
 
+## Endpoints for a container suite runner
+
+`compose test` gives a CONTAINER suite runner (`:suite/image`) the endpoints
+it can reach by DNS name on its networks, so its tests need no hand-written
+URLs: for every service of the project under test and every instance alias on
+its view network (and the suite's own, when it has `:suite/needs`), each with
+the container ports its compose model declares (`ports` targets, `expose`):
+
+- `HIVE_ENDPOINT_<SERVICE>=http://<name>:<first port>`, and
+  `HIVE_ENDPOINT_<SERVICE>_<PORT>` for each other port. Names are upper-cased
+  with every other char made `_`; two services mapping to one variable is
+  refused (`compose/endpoint-collision`), never overwritten.
+- `HIVE_ENDPOINTS`, a JSON map `{"<name>": {"url": .., "ports": {"<port>": url}}}`.
+- `:suite/endpoints` names your own variables:
+
+```edn
+{:suite/id "svc-pay-b" :suite/image "pay-model:1"
+ :suite/endpoints {"PAY_A_URL" {:service "svc-pay-a"}
+                   "SIM_URL" {:service "webhook-sim" :port 8080 :path "/__sim"}
+                   "DB" {:service "postgres" :scheme "postgres"}}}
+```
+
+An entry naming a service or port the runner does not reach is refused at
+plan time (`compose/unknown-endpoint`, also by `dry_run`). `:suite/env` wins
+over both. `test dry_run=true` shows each runner's resolved `:endpoints`. A
+HOST-command runner gets nothing new yet (published host ports per run come
+after the isolated-run PR) and may not declare `:suite/endpoints`.
+
 ## Resource caps (stacks)
 
 A stack can be capped so one run never takes the host down. Every key is

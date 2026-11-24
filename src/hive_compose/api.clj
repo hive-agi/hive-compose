@@ -63,6 +63,9 @@
    :compose/ambiguous-provider 400
    ;; a shared need of an :exclusive? capability (registration state)
    :compose/exclusive-capability 400
+   ;; a container suite runner's endpoint env (promote.suite/endpoint-env)
+   :compose/unknown-endpoint 400
+   :compose/endpoint-collision 400
    :compose/unknown-instance 400
    :compose/unknown-provider 400
    :compose/unknown-via 400

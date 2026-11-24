@@ -479,6 +479,20 @@
    becomes part of the cell key `<suite>@<variant>`."
   [:re #"^[a-zA-Z0-9][a-zA-Z0-9_.-]*\z"])
 
+(def SuiteEndpointVar
+  "The env variable a `:suite/endpoints` entry sets: a POSIX name."
+  [:re #"^[A-Za-z_][A-Za-z0-9_]*\z"])
+
+(def SuiteEndpoint
+  "Where a `:suite/endpoints` variable points: a service (or instance alias)
+   the container runner reaches by DNS name, one of its container ports
+   (default the first it declares), a scheme (default http) and a path."
+  [:map {:closed true}
+   [:service [:string {:min 1}]]
+   [:port {:optional true} [:int {:min 1 :max 65535}]]
+   [:scheme {:optional true} [:re #"^[a-z][a-z0-9+.-]*\z"]]
+   [:path {:optional true} [:re #"^/.*\z"]]])
+
 (def Suite
   "A test runner in any language: a container `:suite/image` (optional
    `:suite/command` as its args) or a host `:suite/command`. It needs
@@ -514,6 +528,17 @@
     ;; suite RUNNER only (over :suite/env); the stack and its consumers are
     ;; NOT restarted or re-env'd per variant (follow-up card 20261123122851-6e29b6f7)
     [:suite/variants {:optional true} [:map-of VariantName Env]]
+    ;; a CONTAINER runner's own names for endpoints it reaches by DNS name
+    ;; on its networks (the project's services, the instance aliases):
+    ;; {VAR {:service s :port p? :scheme \"http\"? :path \"/x\"?}} gives
+    ;; VAR=<scheme>://<service>:<port><path> (port default the service's
+    ;; first declared container port). Beside them every reachable service
+    ;; gets HIVE_ENDPOINT_<SERVICE>[_<PORT>] and HIVE_ENDPOINTS (JSON);
+    ;; :suite/env wins over both. An entry naming a service or port the
+    ;; runner does not reach is refused at plan time
+    ;; (:compose/unknown-endpoint). A host-command suite may not declare it:
+    ;; published host ports per run come later
+    [:suite/endpoints {:optional true} [:map-of SuiteEndpointVar SuiteEndpoint]]
     [:suite/description {:optional true} :string]]
    [:fn {:error/message "a suite needs :suite/image or :suite/command"}
     (fn [s] (or (contains? s :suite/image) (contains? s :suite/command)))]])
