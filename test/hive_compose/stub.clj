@@ -529,6 +529,14 @@
     (r/ok (vec (sort-by :name (for [[n v] (:volumes @world)
                                     :when (= cp (get-in v [:labels "com.docker.compose.project"]))]
                                 {:name n :labels (:labels v)})))))
+  (-remove-run-leftovers! [{:keys [world]} cp]
+    (record! world [:remove-run-leftovers cp])
+    (let [cs (for [[n c] (:containers @world) :when (= cp (get-in c [:labels "com.docker.compose.project"]))] [n c])
+          running (vec (sort (for [[n c] cs :when (= "running" (:state c))] n)))
+          gone (vec (sort (for [[n c] cs :when (not= "running" (:state c))] n)))]
+      (swap! world update :containers #(apply dissoc % gone))
+      (when (empty? running) (swap! world update-in [:running cp] (constantly #{})))
+      (r/ok {:containers gone :networks [] :kept (mapv (fn [n] {:name n :reason :running}) running)})))
   (-remove-volumes! [{:keys [world]} names]
     (record! world [:remove-volumes (vec names)])
     (r/ok (reduce (fn [acc n]

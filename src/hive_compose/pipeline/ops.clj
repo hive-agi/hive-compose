@@ -720,8 +720,14 @@
                           (port/-closure (:engine ctx) p))]
       (let [step (plan/down-release active id (profile/project p) services action)
             res (execute! ctx p step)
-            stopped (when (r/ok? res) (stop-programs! ctx id #{}))]
-        (when (r/ok? res) (swap! (:state ctx) forget id))
+            stopped (when (r/ok? res) (stop-programs! ctx id #{}))
+            ;; R3-M1: a STOPPED isolated section stays active (its claims, its
+            ;; run): stop keeps containers and never ends the run
+            keep? (and (= :stop action) (:profile/run p))]
+        (when (r/ok? res)
+          (if keep?
+            (swap! (:state ctx) update-in [:active id] assoc :stopped-at ((:now ctx)))
+            (swap! (:state ctx) forget id)))
         (persist! ctx)
         (r/map-ok res (fn [o] (cond-> (-> (step-report (assoc step :result res)) (assoc :out (:out o)))
                                 (seq stopped) (assoc :programs stopped))))))))

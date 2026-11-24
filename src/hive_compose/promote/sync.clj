@@ -92,6 +92,9 @@
       (assoc :stacks (merge3 (:stacks base) (:stacks mine) (:stacks theirs) merge-entry))
       ;; preexistence marks by service: an addition from either side lands, a
       ;; reconciled removal (a run saw the service gone) sticks
+      ;; the reaper's last pass time (FUN-D R3-M2): the later one wins
+      (some :reaper-at [base mine theirs])
+      (assoc :reaper-at (reduce max 0 (keep :reaper-at [mine theirs base])))
       ;; isolated runs (FUN-D), merged like stack runs
       (some :runs [base mine theirs])
       (assoc :runs (merge3 (:runs base) (:runs mine) (:runs theirs) merge-run))

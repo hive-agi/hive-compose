@@ -125,7 +125,7 @@
    state file (`files/sync-state!`) and `:sync!` does the same from the reaper,
    so an instance sharing the file through a hot remount loses nothing."
   [cfg settings persisted]
-  (let [st (merge {:active {} :current nil} (select-keys persisted [:active :current :stacks :preexisting :runs]))
+  (let [st (merge {:active {} :current nil} (select-keys persisted [:active :current :stacks :preexisting :runs :reaper-at]))
         state (atom st)
         base (atom st)
         sync! #(files/sync-state! (:compose/state-file settings) base state)]
@@ -182,9 +182,18 @@
               observed (swarm/observe! ctx)
               ;; R2-M2: a pass far later than the previous one (a clock step,
               ;; a suspend) judges every claim stale: a doubtful pass
+              ;; R3-M2: the previous pass time is PERSISTED (:reaper-at in the
+              ;; state file), so an outage of hive-mcp counts as a jump too; a
+              ;; pass with no previous time (a first start, a lost state) is
+              ;; doubtful as well: it only records the time
+              now ((:now ctx))
+              prev (:reaper-at @(:state ctx))
+              _ (do (swap! (:state ctx) assoc :reaper-at now)
+                    (when-let [save! (:save! ctx)]
+                      (save! (select-keys @(:state ctx) [:active :current :stacks :preexisting :runs :reaper-at]))))
               observed (cond-> observed
-                         (isolated/clock-jump? (:settings ctx) (get-in @state [:last-pass :at]) ((:now ctx)))
-                         (assoc :clock-jump? true))
+                         (or (nil? prev) (isolated/clock-jump? (:settings ctx) prev now))
+                         (assoc :clock-jump? true :reaper-prev-at prev))
               reaped (ops/reap! ctx)
               _ (swarm/announce-reaped! ctx (:reaped reaped))
               ;; an isolated run whose last section was just reaped ends, and
@@ -455,7 +464,7 @@
                             ;; to resolve: the claim keeps its data by run id, first
                             (and in-run? (isolated/cancel-run-due! ctx run-param))
                             (r/ok {:run run-param :mark-cancelled true
-                                   :hint "the run's volumes are kept; up run=<id> brings its sections back"})
+                                   :hint "the run's volumes are kept: up profile=<id> run=<run> revives it on them; down run=<run> volumes=true removes them"})
                             :else
                             (on-section
                              (fn [p0]
@@ -495,10 +504,9 @@
                                               (fn [res] (if-let [row (isolated/end-if-empty! ctx (:profile/id %))]
                                                           (assoc res :run-ended row)
                                                           res)))))
-        "stop" (on-subject #(r/map-ok (ops/down-profile! ctx % :stop)
-                                      (fn [res] (if-let [row (isolated/end-if-empty! ctx (:profile/id %))]
-                                                  (assoc res :run-ended row)
-                                                  res))))
+        ;; R3-M1: stop keeps containers; an isolated section stays active and
+        ;; its run is never ended by a stop
+        "stop" (on-subject #(ops/down-profile! ctx % :stop))
         ;; a target is restarted from the live section holding its services (its
         ;; dir, files and env); profile=<id> with a target names that section
         ;; a recreate's env is remembered by the section it ran from (the holder)
@@ -515,7 +523,10 @@
                   ;; R2-M1: a marked run is kept by run id, before any section lookup
                   (and in-run? (isolated/cancel-run-due! ctx run-param))
                   (r/ok {:run run-param :mark-cancelled true
-                         :hint "the run's volumes are kept; up run=<id> brings its sections back"})
+                         :hint "the run's volumes are kept: up profile=<id> run=<run> revives it on them; down run=<run> volumes=true removes them"})
+                  ;; a run= with nothing else never falls through to touching every section
+                  (and in-run? (nil? id) (nil? tgt))
+                  (r/err :compose/unknown-run {:run run-param :hint "touch run=<id> needs profile= or target= of a section of it"})
                   (or tgt id)
                   (on-subject #(do (isolated/cancel-due! ctx (:profile/id %))
                                    (ops/touch! ctx (:profile/id %))))

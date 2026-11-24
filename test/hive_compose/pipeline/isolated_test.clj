@@ -678,3 +678,123 @@
         x (isolated/up! ctx (preset ctx "flow-sync") {:ports {:offset 1000}})]
     (is (= :compose/invalid-param (:error x)) (pr-str x))
     (is (= [{:host 6434 :service "postgres" :port "5432" :listening? true}] (:clashes x)))))
+
+;; ---------------------------------------------------------------------------
+;; round 3 of the data review
+
+(defn- addon-over [ctx]
+  (let [a (hive-compose.addon/make-addon)]
+    (swap! (:state a) assoc :ctx ctx :lifecycle :active)
+    a))
+
+(deftest r3-b1-a-run-ended-by-down-is-revived-with-its-volumes
+  (let [{:keys [ctx e]} (world)
+        a (addon-over ctx)
+        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])
+        vol (str "dc-" rid "_pgdata")]
+    (is (r/ok? (hive-compose.addon/dispatch a "down" {"profile" "flow-payment" "run" rid})))
+    (is (get-in @(:state ctx) [:runs rid :ended-at]))
+    (let [x (hive-compose.addon/dispatch a "up" {"profile" "flow-payment" "run" rid})]
+      (is (r/ok? x) (pr-str x))
+      (is (= rid (get-in x [:ok :run]))))
+    (is (nil? (get-in @(:state ctx) [:runs rid :ended-at])) "the run is live again")
+    (is (nil? (get-in @(:state ctx) [:runs rid :volumes-due-at])) "no mark")
+    (is (contains? (stub/volumes e) vol) "the same volume")
+    (is (= 1 (count (filter #(str/starts-with? (key %) (str "dc-" rid "_pgdata")) (stub/volumes e)))) "no second volume")))
+
+(deftest r3-b1-a-cancelled-mark-leaves-a-run-that-up-revives
+  (let [{:keys [ctx clock]} (world)
+        a (addon-over ctx)
+        [rid reaped] (reaped-run ctx clock)]
+    (isolated/after-reap! ctx reaped ok-roster)
+    (is (true? (get-in (hive-compose.addon/dispatch a "claim" {"profile" "flow-payment" "run" rid "agent" "l"})
+                       [:ok :mark-cancelled])))
+    (let [x (hive-compose.addon/dispatch a "up" {"profile" "flow-payment" "run" rid})]
+      (is (r/ok? x) (pr-str x)))
+    (is (contains? (:active @(:state ctx)) (str "flow-payment@" rid)))))
+
+(deftest r3-b1-a-revival-refuses-a-foreign-volume-in-the-project
+  (let [{:keys [ctx e]} (world)
+        a (addon-over ctx)
+        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])]
+    (hive-compose.addon/dispatch a "down" {"profile" "flow-payment" "run" rid})
+    (stub/volumes! e {(str "dc-" rid "_squat") {:labels {"com.docker.compose.project" (str "dc-" rid)}}})
+    (let [x (hive-compose.addon/dispatch a "up" {"profile" "flow-payment" "run" rid})]
+      (is (= :project-exists (:reason x)) (pr-str x))
+      (is (= [(str "dc-" rid "_squat")] (get-in x [:found :foreign-volumes]))))))
+
+(deftest r3-m1-stop-keeps-containers-and-the-run
+  (let [{:keys [ctx e]} (world)
+        a (addon-over ctx)
+        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])
+        sid (str "flow-payment@" rid)
+        before (count (filter #(= :down-project (first %)) (stub/calls e)))]
+    (is (r/ok? (hive-compose.addon/dispatch a "stop" {"profile" "flow-payment" "run" rid})))
+    (is (= before (count (filter #(= :down-project (first %)) (stub/calls e)))) "stop issues no project down")
+    (is (not-any? #(= :down (first %)) (stub/calls e)) "nor a compose down")
+    (is (contains? (:active @(:state ctx)) sid) "the stopped section stays active")
+    (is (nil? (get-in @(:state ctx) [:runs rid :ended-at])) "the run is not ended")))
+
+(deftest r3-m2-the-first-pass-after-a-restart-is-doubtful
+  (let [{:keys [ctx e clock]} (world)
+        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])
+        sid (str "flow-payment@" rid)
+        sw (reify hive-compose.port/ISwarm
+             (-agents [_] (r/ok [{:agent/id "a1" :agent/status :working}]))
+             (-notify! [_ _ _] (r/ok {:channel :direct})))]
+    ;; the state on disk: a plain claim seen 8h before the restart, no reaper time
+    (swap! (:state ctx) assoc-in [:active sid :claims "ling-1"] {:since 1000 :seen 1000})
+    (swap! clock + (* 8 60 60000))
+    (let [ctx2 (assoc ctx :swarm sw :state (atom (dissoc @(:state ctx) :reaper-at))
+                      :settings (assoc (:settings ctx) :compose/swarm? true))
+          a (addon-over ctx2)
+          pass (hive-compose.addon/tick! a)]
+      (is (nil? (:error pass)) (pr-str pass))
+      (is (true? (get-in pass [:observed :clock-jump?])) "no persisted time: doubtful")
+      (is (= @clock (:reaper-at @(:state ctx2))) "the time is recorded")
+      (is (nil? (get-in @(:state ctx2) [:runs rid :volumes-due-at])) "nothing marked")
+      (swap! clock + (* 61 60000))
+      (hive-compose.addon/tick! a)
+      (is (contains? (stub/volumes e) (str "dc-" rid "_pgdata")) "no volume removed")))
+  (testing "a persisted time far in the past is a jump"
+    (is (isolated/clock-jump? {} 1000 (+ 1000 (* 8 60 60000))))))
+
+(deftest r3-m3-a-run-whose-files-are-gone-is-cleaned-up-by-its-label
+  (let [{:keys [ctx e clock]} (world)
+        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])
+        cp (str "dc-" rid)]
+    (stub/fail! e :down-project)
+    ;; the section is gone; its containers are stopped
+    (swap! (:state ctx) update :active dissoc (str "flow-payment@" rid))
+    (swap! (:world e) update :containers merge
+           {(str cp "-web-1") {:project cp :service "web" :state "exited"
+                               :labels {"com.docker.compose.project" cp "com.docker.compose.service" "web"}}
+            "dc-web-1" {:project "dc" :service "web" :state "running"
+                        :labels {"com.docker.compose.project" "dc" "com.docker.compose.service" "web"}}})
+    (let [d (isolated/down-run! ctx rid false)]
+      (is (r/ok? d) (pr-str d))
+      (is (true? (get-in d [:ok :ended?])) "ended through the label fallback"))
+    (is (some #(= [:remove-run-leftovers cp] %) (stub/calls e)))
+    (is (empty? (filter #(= cp (:project (val %))) (stub/containers e))) "only the run's own containers removed")
+    (is (seq (stub/containers e)) "the shared project's containers are untouched")
+    (let [v (isolated/down-run! ctx rid true)]
+      (is (= [(str cp "_pgdata")] (get-in v [:ok :volumes :removed])) (pr-str v)))))
+
+(deftest r3-m3-a-stuck-run-says-why-and-is-retried-once-per-ttl
+  (let [{:keys [ctx e clock]} (world)
+        rid (get-in (isolated/up! ctx (preset ctx "flow-payment") {}) [:ok :run])]
+    (stub/fail! e :down-project)
+    ;; a container of the run still runs: the fallback keeps it, the run is stuck
+    (swap! (:state ctx) update :active dissoc (str "flow-payment@" rid))
+    (swap! (:world e) update :containers merge
+           {(str "dc-" rid "-web-1") {:project (str "dc-" rid) :service "web" :state "running"
+                                       :labels {"com.docker.compose.project" (str "dc-" rid)}}})
+    (swap! clock + (* 61 60000))
+    (isolated/end-orphans! ctx ok-roster)
+    (is (get-in @(:state ctx) [:runs rid :stuck :hint]))
+    (is (seq (get-in (first (filter #(= rid (:run %)) (:runs (isolated/status ctx)))) [:stuck :kept])) "status says why")
+    (let [n (count (filter #(= :remove-run-leftovers (first %)) (stub/calls e)))]
+      (swap! clock + 60000)
+      (isolated/end-orphans! ctx ok-roster)
+      (is (= n (count (filter #(= :remove-run-leftovers (first %)) (stub/calls e)))) "not retried on the next tick"))
+    (is (contains? (stub/volumes e) (str "dc-" rid "_pgdata")) "the data is kept")))

@@ -289,6 +289,13 @@
   (-run-volumes [e compose-project]
     "Result<[{:name :labels {k v}}]>: every docker volume labelled with
      compose project `compose-project`.")
+  (-remove-run-leftovers! [e compose-project]
+    "Result<{:containers [name] :networks [name] :kept [{:name :reason}]}>:
+     the containers and networks labelled com.docker.compose.project =
+     `compose-project` removed BY THAT LABEL, with no compose file (a run whose
+     files are gone). A running container is never removed (kept :running),
+     nothing is forced, no volume is touched, nothing without the label is
+     selected.")
   (-remove-volumes! [e names]
     "Result<{:removed [name] :kept [{:name :reason}]}>: remove exactly the
      volumes `names`, one by one, never forced: a volume still in use is

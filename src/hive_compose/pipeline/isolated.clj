@@ -33,7 +33,7 @@
 ;; SPDX-License-Identifier: MIT
 
 (defn- persist! [{:keys [state save!]}]
-  (when save! (save! (select-keys @state [:active :current :stacks :preexisting :runs]))))
+  (when save! (save! (select-keys @state [:active :current :stacks :preexisting :runs :reaper-at]))))
 
 (defn- runs [ctx] (:runs @(:state ctx) {}))
 
@@ -81,10 +81,13 @@
       (nil? e) (r/ok {:run rid :entry nil})
       (not= base (:base-project e)) (r/err :compose/invalid-param {:param "run" :run rid
                                                                   :hint (str "run " rid " is a run of " (:base-project e))})
-      ;; a run the reaper ended and marked for volume removal is revived by
-      ;; `up run=<id>` within the grace (the mark is cancelled, the data kept)
-      (and (:ended-at e) (not (:volumes-due-at e)))
-      (r/err :compose/invalid-param {:param "run" :run rid :hint "the run has ended; start a new one"})
+      ;; R3-B1: an ENDED run of this base is revived by `up run=<id>` (its
+      ;; mark, if any, cancelled; its kept volumes attached again), unless a
+      ;; state merge flagged it; `plan-join` then checks the project holds
+      ;; nothing but this run's own labelled volumes
+      (and (:ended-at e) (:conflict e))
+      (r/err :compose/invalid-param {:param "run" :run rid :conflict (:conflict e)
+                                     :hint "two runs share this id in the state; resolve the conflict first"})
       (and ports (not= ports (:ports e))) (r/err :compose/invalid-param {:param "ports" :run rid :was (:ports e)
                                                                          :hint "a run keeps the port policy of its first up"})
       :else (r/ok {:run rid :entry e}))))
@@ -161,6 +164,30 @@
                                      :hint "another live run plans these host ports, or something listens on them: use another offset"})
       (r/ok nil))))
 
+(defn- project-own
+  "Result<nil> (R3-B1): reviving ENDED run `rid` (`entry`) needs its compose
+   project to hold nothing but what is provably its own: every volume labelled
+   with the project carries this run's ownership labels, and no container or
+   network of the project is left (an ended run had them removed). Else
+   could-not-run :project-exists naming what was found."
+  [ctx e entry rid]
+  (if-not (satisfies? port/IStackEngine e)
+    (could-not-run rid {:reason :project-unverifiable :project (:compose-project entry)})
+    (let [cp (:compose-project entry)
+          lbl {iso/project-label cp}]
+      (r/let-ok [cs (port/-running-labelled e lbl)
+                 vs (port/-run-volumes e cp)
+                 ns (port/-networks-labelled e lbl)]
+        (let [foreign (remove #(and (= rid (get-in % [:labels iso/run-label]))
+                                    (= (:base-project entry) (get-in % [:labels iso/base-label])))
+                              vs)]
+          (if (and (empty? cs) (empty? ns) (empty? foreign))
+            (r/ok nil)
+            (could-not-run rid {:reason :project-exists :project cp
+                                :found {:containers (count cs) :networks (count ns)
+                                        :foreign-volumes (vec (sort (map :name foreign)))}
+                                :hint "the ended run's project holds something that is not the run's own; it cannot be revived"})))))))
+
 (defn- refuse-external
   "Result<nil>: an external volume a service of the run mounts is refused
    unless the preset names it in :profile/run-shared-volumes (M4)."
@@ -221,7 +248,11 @@
                ;; B1: a NEW run must own its compose project: nothing may
                ;; already carry the project label (another checkout, a dashed
                ;; base, a stack's private project, a hand-run -p)
-               _ (if entry (r/ok nil) (project-free ctx e (iso/compose-project base rid) rid))
+               _ (cond
+                   (nil? entry) (project-free ctx e (iso/compose-project base rid) rid)
+                   ;; R3-B1: a revived run's project holds only its own volumes
+                   (:ended-at entry) (project-own ctx e entry rid)
+                   :else (r/ok nil))
                p (with-files p)
                ;; per run, like its port policy: fixed at its first up
                shared (if entry (r/ok (vec (:shared-volumes entry))) (shared-volumes p (:shared-volumes opts)))
@@ -262,7 +293,7 @@
                run-env (r/ok (iso/run-env base rid policy planned))
                ;; a run's own containers already listen on its ports when a
                ;; second section joins: only a NEW run is probed
-               _ (if entry (r/ok nil) (ports-free ctx e rid planned))
+               _ (if (and entry (not (:ended-at entry))) (r/ok nil) (ports-free ctx e rid planned))
                cp (r/ok (iso/compose-project base rid))
                path (r/ok (iso/override-path (state-file ctx) cp))
                ip0 (r/ok (-> (iso/isolate p rid path (:profile/files p))
@@ -342,7 +373,7 @@
                                                 :binds (:binds pl)
                                                 :env (env/rendered (get-in pl [:profile :profile/env]))))))
       (record-run! ctx rid #(-> %
-                                (dissoc :ended-at :ended-by :volumes-due-at :claim-gone?)
+                                (dissoc :ended-at :ended-by :volumes-due-at :claim-gone? :stuck)
                                 ;; m1: key-wise, so a merge of two instances keeps both
                                 (update :images (fnil merge {}) (:images pl))
                                 (update :budget (fn [b] (merge-with (fn [x y] (if (number? x) (+ x y) (merge x y)))
@@ -441,10 +472,26 @@
         e (:engine ctx)
         ;; the run's own networks and orphans: `compose -p <project>-<run> down
         ;; --remove-orphans` (never -v), from the files the run ran with
-        leftovers (if (and (satisfies? port/IStackEngine e) (:dir entry))
-                    (port/-down-project! e {:project (:compose-project entry) :dir (:dir entry)
-                                            :files (:files entry) :env (:env entry {}) :all? true})
-                    (r/ok nil))
+        down (if (and (satisfies? port/IStackEngine e) (:dir entry))
+               (port/-down-project! e {:project (:compose-project entry) :dir (:dir entry)
+                                       :files (:files entry) :env (:env entry {}) :all? true})
+               (r/ok nil))
+        ;; R3-M3: when compose cannot load the run's files (gone, renamed), the
+        ;; run's containers and networks are removed BY ITS PROJECT LABEL; a
+        ;; running container blocks it (kept), nothing is forced
+        fallback (when (and (r/err? down) (satisfies? port/IIsolatedRuns e))
+                   (port/-remove-run-leftovers! e (:compose-project entry)))
+        leftovers (cond
+                    (r/ok? down) down
+                    (and fallback (r/ok? fallback) (empty? (:kept (:ok fallback)))) (r/ok (:ok fallback))
+                    :else down)
+        _ (when (r/err? leftovers)
+            (record-run! ctx rid #(assoc % :stuck {:at ((:now ctx))
+                                                   :why (if fallback :containers-left :down-failed)
+                                                   :detail (select-keys leftovers [:error :stderr])
+                                                   :kept (get-in fallback [:ok :kept])
+                                                   :hint "remove what :kept names (or bring the run's compose files back), then down run=<id>"})))
+        _ (when (r/ok? leftovers) (record-run! ctx rid #(dissoc % :stuck)))
         ;; m9: a failed `down` does not end the run: a later down retries it
         _ (when (r/ok? leftovers) (record-run! ctx rid #(assoc % :ended-at ((:now ctx)) :ended-by how)))
         ;; m1: a failed `down` may leave containers: never remove then
@@ -627,7 +674,9 @@
      []
      (let [now ((:now ctx))
            ttl (* 60000 (or (get-in ctx [:settings :compose/default-ttl-minutes]) 60))]
-       (vec (for [rid (iso/orphaned-runs (runs ctx) (:active @(:state ctx)) now ttl)]
+       (vec (for [rid (iso/orphaned-runs (runs ctx) (:active @(:state ctx)) now ttl)
+                  ;; R3-M3: a run whose end failed is retried once per TTL, not every tick
+                  :when (let [at (get-in (runs ctx) [rid :stuck :at])] (or (nil? at) (>= (- now at) ttl)))]
               (let [had? (get-in (runs ctx) [rid :had-section?])
                     row (end-run! ctx rid :orphaned false)]
                 (when (and (not had?) (:ended-at (get (runs ctx) rid)))
@@ -677,6 +726,8 @@
                        :volumes {:created (or vols []) :shared shared :external (vec (:external entry))}
                        :binds (vec (:binds entry))))
       (:volumes-due-at entry) (assoc :volumes-due-at (:volumes-due-at entry))
+      ;; R3-M3: why a run cannot be ended, and what to do
+      (:stuck entry) (assoc :stuck (:stuck entry))
       (:conflict entry) (assoc :conflict (:conflict entry))
       facts (assoc :ports (:ports facts) :images (:images facts))
       (:env entry) (assoc :env-run (into (sorted-map) (filter (fn [[k _]] (re-matches iso/reserved-var-re k))) (:env entry))))))
