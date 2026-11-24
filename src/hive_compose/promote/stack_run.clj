@@ -26,7 +26,8 @@
             [hive-compose.promote.resources :as res]
             [hive-compose.promote.stack :as stack]
             [hive-compose.promote.swarm :as sw]
-            [hive-compose.schema :as schema]))
+            [hive-compose.schema :as schema]
+            [malli.core :as m]))
 
 ;; SPDX-License-Identifier: MIT
 
@@ -285,6 +286,16 @@
   [claim now claim-ttl-ms]
   (sw/claim-live? nil claim nil now claim-ttl-ms))
 
+(defn live-claimants
+  "The sorted agent ids of `claims` ({agent Claim}) whose claim holds at
+   `now` (`claim-live?`, the law the reaper reads). A dead claim (a plain
+   claim not renewed within `claim-ttl-ms`, a wave claim past its :until)
+   holds nothing and is left out."
+  [claims now claim-ttl-ms]
+  (vec (sort (for [[a c] claims :when (claim-live? c now claim-ttl-ms)] a))))
+
+(m/=> live-claimants [:=> [:cat [:maybe [:map-of :string :map]] :int :int] [:vector :string]])
+
 (defn idle-runs
   "Runs of `stacks` ({run entry}) the reaper takes down at `now`: no live
    claim, and idle past the TTL since `:last-touch` (the orphan TTL once its
@@ -293,7 +304,7 @@
   [stacks now {:keys [ttl-ms orphan-ttl-ms claim-ttl-ms]}]
   (vec (sort (for [[run e] stacks
                    :when (not= :none (:idle-action e))
-                   :when (not-any? #(claim-live? % now claim-ttl-ms) (vals (:claims e)))
+                   :when (empty? (live-claimants (:claims e) now claim-ttl-ms))
                    :let [ttl (if (:orphaned-at e) (min ttl-ms orphan-ttl-ms) ttl-ms)]
                    :when (>= (- now (:last-touch e 0)) ttl)]
                run))))

@@ -136,3 +136,60 @@
       (is (r/ok? (:down res)))
       (is (not (contains? (:stacks @state) "r002"))))
     (is (= {:others []} (stacks/end-claim! c "r002" "b" {:down? true})) "a run already gone is left alone")))
+
+;; r3-m5: end-claim! counts only claims that still hold (the claim-end law the
+;; reaper reads, under the settings' claim TTL), so a dead foreign plain claim
+;; no longer keeps a passing matrix's run up until the reaper's TTL.
+
+(defn- foreign-claim-ctx
+  "A one-minute claim TTL, a movable clock, and a foreign plain claim taken
+   while the matrix runs its cell; the clock then moves `advance-ms`."
+  [state clock advance-ms]
+  (let [c (-> (base-ctx state)
+              (assoc :now #(deref clock))
+              (assoc-in [:settings :compose/claim-ttl-minutes] 1))]
+    (assoc c :record-run! (fn [cx run]
+                            (stacks/claim! cx (:run/id run) "ling-7" {:note "looked at it"})
+                            (swap! clock + advance-ms)
+                            (r/ok {})))))
+
+(deftest a-dead-foreign-claim-does-not-keep-a-passing-run-up
+  (let [state (atom {:active {} :current nil})
+        clock (atom 5000)
+        ;; two minutes past a one-minute TTL: ling-7 stopped renewing
+        res (suites/test! (foreign-claim-ctx state clock (* 2 60000)) {:suites "load" :run "dc001"})]
+    (is (= :passed (get-in res [:ok :status])) (pr-str res))
+    (is (false? (get-in res [:ok :stack-kept?])) "nothing live holds the run: it is taken down")
+    (is (nil? (get-in res [:ok :claimed-by])) "a dead claim is nobody's")
+    (is (not (contains? (:stacks @state) "dc001")))))
+
+(deftest a-live-foreign-claim-still-keeps-a-passing-run-up
+  (let [state (atom {:active {} :current nil})
+        clock (atom 5000)
+        ;; thirty seconds into a one-minute TTL: ling-7 still holds it
+        res (suites/test! (foreign-claim-ctx state clock 30000) {:suites "load" :run "lc001"})]
+    (is (= :passed (get-in res [:ok :status])) (pr-str res))
+    (is (true? (get-in res [:ok :stack-kept?])))
+    (is (= ["ling-7"] (get-in res [:ok :claimed-by])))
+    (is (= #{"ling-7"} (set (keys (get-in @state [:stacks "lc001" :claims])))))))
+
+(deftest end-claim-reads-liveness-as-the-reaper-does
+  (let [state (atom {:active {} :current nil})
+        clock (atom 5000)
+        c (-> (base-ctx state)
+              (assoc :now #(deref clock) :settings (assoc stack-settings :compose/claim-ttl-minutes 1)))
+        _ (stacks/stack-up! c {:stack "s" :run "r003"
+                               :claim {"mine" {:seen (+ 5000 (* 10 60000))}
+                                       "live" {:seen (+ 5000 (* 10 60000))}
+                                       "dead" {}}})]
+    (swap! clock + (* 2 60000))
+    (testing "my claim ends with a live foreign claim left: the run stays up, named by the live one only"
+      (is (= {:others ["live"]} (stacks/end-claim! c "r003" "mine" {:down? true})))
+      (is (contains? (:stacks @state) "r003")))
+    (testing "the dead claim is left on the run for the reaper; it is not dropped, only not counted"
+      (is (contains? (get-in @state [:stacks "r003" :claims]) "dead")))
+    (testing "the last live claim ends: the dead one does not hold the run"
+      (let [res (stacks/end-claim! c "r003" "live" {:down? true})]
+        (is (= [] (:others res)))
+        (is (r/ok? (:down res)) (pr-str res))
+        (is (not (contains? (:stacks @state) "r003")))))))

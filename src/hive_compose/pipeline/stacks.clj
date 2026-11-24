@@ -757,7 +757,10 @@
   "{:others [agent] :down Result?}: `agent` ends its hold on run `rid` in ONE
    step under the stack lock: its claim is dropped and the run touched (a kept
    run gets a full idle TTL from now), then the claims left are re-read, and
-   with `down?` and none left the run is taken down (stack-down!, reentrant).
+   with `down?` and no LIVE claim left the run is taken down (stack-down!,
+   reentrant). `:others` names only the claims that still hold (the claim-end
+   law the reaper reads, `run/live-claimants` under `claim-ttl-ms`): a dead
+   foreign claim (an agent that stopped renewing) never keeps a run up.
    No claim can land between the check and the down. A run already gone
    answers {:others []} and is left alone. hc-8 test! ends every matrix
    through it."
@@ -766,9 +769,13 @@
     (if-not (contains? (stacks ctx) rid)
       {:others []}
       (do (record! ctx rid (fn [e] (-> e (update :claims dissoc agent) (assoc :last-touch (now ctx)))))
-          (let [others (vec (sort (keys (get-in (stacks ctx) [rid :claims]))))]
+          (let [others (run/live-claimants (get-in (stacks ctx) [rid :claims]) (now ctx)
+                                           (claim-ttl-ms (:settings ctx)))]
             (cond-> {:others others}
               (and down? (empty? others)) (assoc :down (stack-down! ctx {:run rid}))))))))
+
+(m/=> end-claim! [:=> [:cat :map :string :string [:map [:down? {:optional true} :boolean]]]
+                  [:map [:others [:vector :string]] [:down {:optional true} :map]]])
 
 (defn- ttls [settings]
   {:ttl-ms (* 60000 (or (:compose/default-ttl-minutes settings) 60))
