@@ -4876,6 +4876,27 @@ components:
       - profiles
       description: ops/status + :last-pass
       x-source: hand
+    GeneratedProblem:
+      type: object
+      properties:
+        reason:
+          enum:
+          - generated-missing
+        project:
+          type: string
+        path:
+          type: string
+        generator:
+          type: string
+        manifest:
+          type: string
+      required:
+      - reason
+      - project
+      - path
+      description: 'promote.config/generated-missing: a declared generated path that is not there, with what generates
+        it and where that is declared; the path is reported, never created'
+      x-source: hand
     TargetsResult:
       type: array
       items:
@@ -4891,10 +4912,20 @@ components:
             type: array
             items:
               type: string
+          generated:
+            description: every :project/generated entry that is missing (always present, empty when none)
+            type: array
+            items:
+              $ref: '#/components/schemas/GeneratedProblem'
+          problem:
+            description: the project's dir/compose-file preflight result; absent when there is none
+            $ref: '#/components/schemas/ProjectProblem'
         required:
         - project
         - always-on
         - profiles
+        description: 'ops/targets: what can be named as a target in each configured compose project, plus the generated
+          paths each declares and whether they are there'
         x-source: hand
     ProgramsResult:
       type: array
