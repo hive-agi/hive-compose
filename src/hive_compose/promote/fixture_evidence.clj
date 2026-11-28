@@ -89,11 +89,13 @@
    [:fixture/owner {:optional true} [:string {:min 1}]]])
 
 (defn plan-problems
-  "[problem] of FixturePlan `plan`; empty when it is valid."
+  "[{:path [k] :type kw}] of FixturePlan `plan`; empty when it is valid.
+   malli's explain is a map with an :errors seq, not a seq of problems."
   [plan]
   (if (m/validate FixturePlan plan)
     []
-    (mapv (fn [e] (update e :path #(vec (or % [])))) (m/explain FixturePlan plan))))
+    (mapv (fn [e] {:path (vec (or (:path e) [])) :type (:type e)})
+          (:errors (m/explain FixturePlan plan)))))
 
 (defn valid-plan? [plan] (m/validate FixturePlan plan))
 
@@ -124,15 +126,24 @@
   (str "sha256:"
        (digest (str (pins-canonical pins) "\n--\n" (assets-canonical served-assets)))))
 
-(defn served-digest
-  "The digest a browser run observed for its module asset, or nil: the
-   second, independent identity check beside the pins."
-  [assets]
-  (some :sha256 (filter #(str/ends-with? (str (:path %)) ".js") (sort-by :path assets))))
+(def ^:private module-asset
+  "The served asset whose digest a report quotes beside the pins: the
+   per-feature module bundle, not the app's own entry bundle, so the value
+   moves when the page under test is rebuilt. `path-match` overrides it."
+  #"(^|/)mod-[^/]*\.js$")
 
-(defn identity
+(defn served-digest
+  "The sha256 of the served module asset in `assets`, or nil when none
+   matches `path-match`: the second, independent identity check beside the
+   pins. Deterministic: the first match by sorted path."
+  ([assets] (served-digest assets module-asset))
+  ([assets path-match]
+   (some :sha256 (filter #(re-find path-match (str (:path %))) (sort-by :path assets)))))
+
+(defn plan-identity
   "Result<identity map> of plan `plan`: id, version, fingerprint, pins and
-   the served digest. An invalid plan is :compose/fixture-plan-invalid."
+   the served digest. An invalid plan is :compose/fixture-plan-invalid,
+   carrying the version the plan named and the version this adapter reads."
   [plan]
   (if-not (valid-plan? plan)
     (r/err :compose/fixture-plan-invalid
@@ -259,11 +270,18 @@
 
    `sensor` is the probe Result that produced the observation: a nil or
    unavailable probe leaves the readback :unavailable (unmeasured), a failed
-   one :dependency-failed."
-  [{:keys [id expected observed sensor source]}]
+   one :dependency-failed.
+
+   A readback is correlated evidence like a join, so it carries the run and
+   the test/operation ids it answers for: `:readback/run` and
+   `:readback/test-id` are recorded as given and are never inferred from the
+   observation, which would let the evidence name its own case."
+  [{:keys [id expected observed sensor source run test-id]}]
   (let [s (classify sensor)]
     (cond-> {:readback/id id
              :readback/source (or source :api)
+             :readback/run run
+             :readback/test-id test-id
              :readback/expected expected
              :readback/observed observed
              :readback/sensor-status (:sensor/status s)}
@@ -275,8 +293,13 @@
              :readback/reason (:sensor/reason s)))))
 
 (defn readbacks
-  "[readback] of `rows` ([{:id :expected :observed :sensor :source}])."
-  [rows] (mapv readback rows))
+  "[readback] of `rows` ([{:id :expected :observed :sensor :source :run
+   :test-id}]). `defaults` ({:run :test-id}) fill only a row that names
+   neither, so a row's own ids always win and the run the evidence belongs
+   to is carried even when the caller set it once for the whole run."
+  ([rows] (readbacks rows {}))
+  ([rows defaults]
+   (mapv #(readback (merge (select-keys defaults [:run :test-id]) %)) rows)))
 
 ;; ---------------------------------------------------------------- refusal
 
@@ -346,9 +369,9 @@
 
    The plan's own required sensors drive the verdict; joining is scoped to
    `:run` so no other run's trace or log can satisfy a check."
-  [plan {:keys [health probes traces logs run test-ids window readbacks active self project now]
+  [plan {:keys [health probes traces logs run test-ids window readback-rows active self project now]
          :as in}]
-  (let [id (identity plan)
+  (let [id (plan-identity plan)
         sens (sensors probes)
         absent- (absent plan probes)
         ^java.util.Map sens (into sens (map (fn [k] [k {:sensor/status :unavailable
@@ -358,7 +381,9 @@
         ready (readiness plan health)
         refus (when (contains? in :active)
                 (let [res (scope-refusal active {:self self :project project} (required-services plan))]
-                  (if (r/err? res) (:holders (:err res)) [])))
+                  ;; r/err merges its data into the result map, so the holders
+                  ;; are at the top level, not under :err
+                  (if (r/err? res) (:holders res) [])))
         obs (cond-> {:fixture/identity (if (r/ok? id) (:ok id) {:fixture/id (:fixture/id plan)
                                                                 :fixture/version (:fixture/version plan)})
                      :fixture/plan-valid? (boolean (r/ok? id))
@@ -368,7 +393,7 @@
                      :fixture/joins (vec (concat (when traces (trace-joins traces {:run run :test-ids test-ids}))
                                                  (when logs (log-joins logs {:run run :test-ids test-ids
                                                                              :window window}))))
-                     :fixture/readbacks (readbacks (or readbacks []))
+                     :fixture/readbacks (readbacks (or readback-rows []) {:run run})
                      :fixture/refusals (vec (or refus []))}
               (r/err? id) (assoc :fixture/plan-problems (plan-problems plan)))]
     (merge obs (verdict obs (:fixture/required-sensors plan)))))

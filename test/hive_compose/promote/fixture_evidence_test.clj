@@ -59,11 +59,15 @@
       (is (some #(#{[:fixture/version]} (vec (:path %))) problems))))
   (testing "a plan naming no required sensor is invalid: nothing could be measured"
     (is (seq (fx/plan-problems (dissoc plan :fixture/required-sensors)))))
-  (testing "and identity refuses it by name"
-    (let [res (fx/identity (assoc plan :fixture/version "9"))]
+  (testing "and plan-identity refuses it by name, quoting both revisions"
+    (let [res (fx/plan-identity (assoc plan :fixture/version "9"))]
       (is (r/err? res))
       (is (= :compose/fixture-plan-invalid (:error res)))
-      (is (= "1" (get-in res [:err :expected]))))))
+      ;; r/err merges its data at the top level: the pinned revision this
+      ;; adapter reads and the revision the plan named are both reported
+      (is (= "1" (:expected res)))
+      (is (= "9" (:version res)))
+      (is (seq (:problems res))))))
 
 (deftest the-fingerprint-is-content-addressed-and-order-free
   (let [f (fx/fingerprint plan)]
@@ -80,7 +84,7 @@
       (is (re-matches #"sha256:[0-9a-f]{64}" f)))))
 
 (deftest identity-carries-the-served-digest-of-the-module-asset
-  (let [{:keys [ok]} (fx/identity plan)]
+  (let [{:keys [ok]} (fx/plan-identity plan)]
     (is (= "funeraria/reference-planos" (:fixture/id ok)))
     (is (= pins (:fixture/pins ok)))
     (testing "the served digest is the module asset's sha256, the second check beside the pins"
@@ -153,8 +157,9 @@
   (let [logs {"sisf-reference" (str "2026-11-28T18:31:00.000Z office-writer POST 201\n"
                                     "2026-11-28T18:45:00.000Z office-writer later, outside\n"
                                     "2026-11-28T18:31:01.000Z unrelated request")}
-        window [1764354660000 1764354662000]   ; 18:31:00 .. 18:31:02 UTC
-        joins (fx/log-joins logs {:run "run1" :test-ids ["office-writer"] :window window})]
+        window [1795890660000 1795890662000]   ; 2026-11-28T18:31:00Z .. 18:31:02Z
+        joins (fx/log-joins logs {:run "run1" :test-ids ["office-writer"]
+                                  :window window :slack-ms 0})]
     (is (= 1 (count joins)))
     (is (= 1 (:join/lines (first joins))) "the line outside the window is dropped")
     (is (every? #(re-find #"18:31:00" %) (:join/excerpt (first joins))))))
@@ -180,6 +185,26 @@
     (let [rb (fx/readback {:id :readback/pg :expected 1 :sensor (r/err :postgres/unreachable {})})]
       (is (= :dependency-failed (:readback/unmeasured rb))))))
 
+(deftest a-readback-carries-the-run-and-test-it-answers-for
+  (testing "ids given on the row are kept as given"
+    (let [rb (fx/readback {:id :readback/pg :expected 1 :observed 1 :run "run1"
+                           :test-id "office-writer" :sensor (r/ok {:rows 1})})]
+      (is (= "run1" (:readback/run rb)))
+      (is (= "office-writer" (:readback/test-id rb)))))
+  (testing "a run-wide default fills a row that names neither"
+    (let [[rb] (fx/readbacks [{:id :readback/http :expected 1 :observed 1
+                               :sensor (r/ok {:status 200})}] {:run "run1"})]
+      (is (= "run1" (:readback/run rb)))
+      (is (:readback/agree? rb))))
+  (testing "a row's own run wins over the default"
+    (let [[rb] (fx/readbacks [{:id :readback/http :expected 1 :observed 1 :run "run9"
+                               :sensor (r/ok {:status 200})}] {:run "run1"})]
+      (is (= "run9" (:readback/run rb)))))
+  (testing "the default is never inferred from the observation"
+    (let [[rb] (fx/readbacks [{:id :readback/http :expected {:id 7} :observed {:id 7 :run "guessed"}
+                               :sensor (r/ok {:status 200})}] {})]
+      (is (nil? (:readback/run rb))))))
+
 ;; ---------------------------------------------------------------- refusal
 
 (def active-with-holder
@@ -194,8 +219,10 @@
                                 ["sisf-web" "sisf-reference"])]
       (is (r/err? res))
       (is (= :compose/fixture-scope-held (:error res)))
-      (is (= ["flow-payment"] (mapv :section (get-in res [:err :holders]))))
-      (is (= ["sisf-web" "sisf-reference"] (:services (first (get-in res [:err :holders])))))))
+      (is (= ["flow-payment"] (mapv :section (:holders res))))
+      ;; `ownership/holders` sorts the held services, so membership is the
+      ;; contract, not the plan's order
+      (is (= #{"sisf-web" "sisf-reference"} (set (:services (first (:holders res))))))))
   (testing "no live holder: ok, nothing refused"
     (is (r/ok? (fx/scope-refusal {} {:self "my-fixture" :project "dc"} ["sisf-web"]))))
   (testing "an orphaned holder with no use does not count as live"
@@ -256,14 +283,24 @@
                                 :traces [trace foreign-trace]
                                 :logs {"sisf-reference" "2026-11-28T18:31:00.000Z office-writer POST 201"}
                                 :run "run1" :test-ids ["office-writer"]
-                                :readbacks [{:id :readback/http :expected {:id 7} :observed {:id 7}
-                                             :sensor (r/ok {:status 200})}]
+                                :readback-rows [{:id :readback/http :expected {:id 7} :observed {:id 7}
+                                                 :sensor (r/ok {:status 200})}]
                                 :now 42})]
     (is (= 42 (:fixture/observed-at o)))
     (is (= (fx/fingerprint plan) (get-in o [:fixture/identity :fixture/fingerprint])))
     (is (:readiness/ready? (:fixture/readiness o)))
-    (is (= ["aaaa0000000000000000000000000001"] (mapv :join/trace-id (:fixture/joins o))))
-    (is (some #(= :log (:join/source %)) (:fixture/joins o)))
+    ;; joins of mixed source: select the typed trace rows before naming a
+    ;; trace id, and keep the log witness asserted on its own terms
+    (let [{trace-rows :trace log-rows :log} (group-by :join/source (:fixture/joins o))]
+      (is (= ["aaaa0000000000000000000000000001"] (mapv :join/trace-id trace-rows))
+          "only the run-scoped trace, never the foreign one")
+      (is (every? #(= "run1" (:join/run %)) (concat trace-rows log-rows))
+          "every join names the run it is scoped to")
+      (is (every? #(= "office-writer" (:join/test-id %)) trace-rows))
+      (is (= 1 (count log-rows)) "the log witness is preserved, not dropped with the trace filter")
+      (is (= "sisf-reference" (:join/service (first log-rows))))
+      (is (= 1 (:join/lines (first log-rows))))
+      (is (every? #(= "run1" (:join/run %)) log-rows)))
     (is (:readback/agree? (first (:fixture/readbacks o))))
     (testing "the whole observation prints as EDN and reads back"
       (let [s (pr-str o)]
