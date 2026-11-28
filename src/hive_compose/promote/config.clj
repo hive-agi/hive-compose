@@ -400,14 +400,45 @@
 
 (defn projects-preflight
   "{project-id ProjectProblem} of every project in `projects` ({id Project})
-   that `project-preflight` marks, sorted by id; empty when all are present."
-  [exists? projects]
-  (into (sorted-map)
-        (keep (fn [[id p]] (when-let [m (project-preflight exists? p)] [id m])))
-        projects))
+   that `project-preflight` marks, sorted by id; empty when all are present.
+   `only`, when given, is the collection of ids to look at: a scoped call
+   never reads a project it was not asked about, so one unrelated registered
+   project whose files are gone cannot fail it."
+  ([exists? projects] (projects-preflight exists? projects nil))
+  ([exists? projects only]
+   (into (sorted-map)
+         (keep (fn [[id p]]
+                 (when-let [m (project-preflight exists? p)] [id m]))
+               (if only (select-keys projects only) projects)))))
 
-(m/=> projects-preflight [:=> [:cat Exists [:maybe [:map-of :string :map]]]
+(m/=> projects-preflight [:=> [:cat Exists [:maybe [:map-of :string :map]] [:any] :any]
                           [:map-of :string ProjectProblem]])
+
+(defn generated-missing
+  "The :project/generated entries of project `p` whose :generated/path is not
+   there by `exists?`: things the checkout does not contain and something
+   outside it must produce. Each answer names the project, the RESOLVED path
+   it needs and, when the config already says so, what generates it and where
+   that generator is declared. The path is reported, never created. Pure and
+   total over the probe, like `project-preflight`."
+  [exists? p]
+  (let [dir (:project/dir p)
+        id (str (:project/id p))]
+    (vec (for [{:generated/keys [path generator manifest]} (:project/generated p)
+               :let [resolved (under nil dir path)]
+               :when (not= :present (path-state exists? resolved))]
+           (cond-> {:reason :compose/generated-missing
+                    :project id
+                    :path resolved}
+             generator (assoc :generator generator)
+             manifest (assoc :manifest (under nil dir manifest)))))))
+
+(m/=> generated-missing [:=> [:cat Exists :map] [:vector :map]])
+
+(defn project-generated
+  "`:project/generated` of project `p` as declared, [] when it declares none."
+  [p]
+  (vec (:project/generated p)))
 
 (defn mark-projects
   "The `projects` rows with each configured entry of a missing or unreadable
@@ -443,22 +474,56 @@
 
 (m/=> stack-projects [:=> [:cat :map :any] [:vector :string]])
 
+(defn project-problems
+  "Preflight problems of configured projects `ids`, in the order given: the
+   ProjectProblem of one whose dir or compose file is gone, then one
+   :compose/generated-missing per declared generated path that is not there.
+   Empty when they are all clean. IDs nobody configures are skipped: the
+   caller names what it is about to run and nothing else is read."
+  [settings ids exists?]
+  (let [projects (:compose/projects settings)]
+    (vec (mapcat (fn [id]
+                   (when-let [p (get projects id)]
+                     (concat (when-let [m (project-preflight exists? p)] [m])
+                             (generated-missing exists? p))))
+                 ids))))
+
+(m/=> project-problems [:=> [:cat :map [:sequential :string] Exists] [:vector :map]])
+
+(defn plan-problems
+  "Every preflight problem of the projects `stack-id` brings up, in
+   `stack-projects` order. The one source `plan` and a `test` dry run answer
+   with, so the two agree about a stack's missing inputs. Only the stack's own
+   projects are read: an unrelated registered project can never fail a plan."
+  [settings stack-id exists?]
+  (project-problems settings (stack-projects settings stack-id) exists?))
+
+(m/=> plan-problems [:=> [:cat :map :any Exists] [:vector :map]])
+
+(defn- problem-line
+  "The one line `:text` gains for a problem: what is missing, in which
+   project, where, and — for a generated path — what makes it and where that
+   is declared."
+  [{:keys [project missing unreadable paths path generator manifest]}]
+  (if path
+    (str "GENERATED: project " project " needs " path
+         (when generator (str " (generator " generator ")"))
+         (when manifest (str " declared in " manifest)))
+    (str (if missing "MISSING" "UNREADABLE") ": project " project " "
+         (name (or missing unreadable)) " " (str/join ", " paths))))
+
 (defn mark-plan
-  "Result `res` of `plan` for stack `stack-id` with the ProjectMissing of every
-   project the stack brings up under `:problems`, on the plan (its `:text`
-   saying so) or on the error. `res` unchanged when none is missing."
+  "Result `res` of `plan` for stack `stack-id` with the preflight problems of
+   every project the stack brings up (`plan-problems`) under `:problems`, on
+   the plan (its `:text` saying so) or on the error. `res` unchanged when
+   there are none."
   [res settings stack-id exists?]
-  (let [projects (:compose/projects settings)
-        problems (vec (keep #(project-preflight exists? (get projects %))
-                            (stack-projects settings stack-id)))
-        line (fn [{:keys [project missing unreadable paths]}]
-               (str (if missing "MISSING" "UNREADABLE") ": project " project " "
-                    (name (or missing unreadable)) " " (str/join ", " paths)))]
+  (let [problems (plan-problems settings stack-id exists?)]
     (cond
       (empty? problems) res
       (r/ok? res) (update res :ok #(cond-> (assoc % :problems problems)
                                      (string? (:text %))
-                                     (update :text str "\n" (str/join "\n" (map line problems)))))
+                                     (update :text str "\n" (str/join "\n" (map problem-line problems)))))
       :else (assoc res :problems problems))))
 
 (m/=> mark-plan [:=> [:cat :map :map :any Exists] :map])

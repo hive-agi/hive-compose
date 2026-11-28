@@ -1031,22 +1031,65 @@
           (r/err? ready) (assoc :error ready)
           run (merge (select-keys (program-row ctx run) [:pid :log :alive? :nrepl-ready?]))))))))
 
+(defn- scope-ids
+  "Result<[project-id] | nil> of the `project` param of `targets`: nil for the
+   global listing (no param, or the literal \"all\"), else the configured ids
+   it names (comma separated). A name that matches no configured project is
+   an unknown-project naming what is configured, never a silent empty answer.
+   Scoping is what keeps a call from reading a project it was not asked
+   about: one unrelated registered project whose files are gone cannot fail
+   it."
+  [ctx project]
+  (let [configured (into (sorted-set) (keys (get-in ctx [:settings :compose/projects])))
+        s (some-> project str str/trim)]
+    (cond
+      (str/blank? s) (r/ok nil)
+      (= "all" s) (r/ok nil)
+      :else (let [ids (vec (distinct (remove str/blank? (map str/trim (str/split s #"[,+\s]+")))))
+                  unknown (remove configured ids)]
+              (if (seq unknown)
+                (r/err :compose/unknown-project {:project (first unknown)
+                                                 :projects (vec unknown)
+                                                 :known (vec configured)})
+                (r/ok ids))))))
+
 (defn targets
-  "Result<[{:project :services :profiles}]>: what can be named as a target in each
-   configured compose project."
-  [ctx]
-  (let [engine (:engine ctx)]
-    (reduce (fn [acc [id proj]]
-              (let [whole (target/project-profile proj)
-                    none? (program/programs-only? whole)
-                    x (r/let-ok [services (if none? (r/ok []) (port/-listed engine whole))
-                                 profiles (if none? (r/ok #{}) (port/-profiles engine whole))]
-                        (r/ok {:project id :always-on services :profiles (vec (sort profiles))}))]
-                (if (r/err? x)
-                  (reduced (assoc x :project id))
-                  (r/map-ok acc #(conj % (:ok x))))))
-            (r/ok [])
-            (sort-by key (get-in ctx [:settings :compose/projects])))))
+  "Result<[{:project :services :profiles :generated}]>: what can be named as a
+   target in each configured compose project, plus the generated paths each
+   project declares and whether they are there.
+
+   `project` scopes the listing: nil (and \"all\") keeps the whole-config
+   answer it always gave; a name or comma-separated names resolve ONLY those
+   projects, so a project registered beside them whose files are gone cannot
+   fail the call. Per-project rows are unchanged.
+
+   `:generated` names every :project/generated entry that is missing (the
+   resolved path, its generator and the manifest declaring it) so the answer
+   itself says what to produce; the path is reported, never created. `:problem`
+   carries a project's dir/compose-file preflight result."
+  ([ctx] (targets ctx nil))
+  ([ctx project]
+   (let [engine (:engine ctx)
+         read? (:exists? ctx)]
+     (r/bind (scope-ids ctx project)
+             (fn [only]
+               (let [projects (get-in ctx [:settings :compose/projects])
+                     rows (if only (select-keys projects only) projects)]
+                 (reduce (fn [acc [id proj]]
+                           (let [whole (target/project-profile proj)
+                                 none? (program/programs-only? whole)
+                                 x (r/let-ok [services (if none? (r/ok []) (port/-listed engine whole))
+                                              profiles (if none? (r/ok #{}) (port/-profiles engine whole))]
+                                     (let [m (when read? (config/project-preflight read? proj))]
+                                       (r/ok (cond-> {:project id :always-on services
+                                                      :profiles (vec (sort profiles))
+                                                      :generated (config/generated-missing read? proj)}
+                                               (some? m) (assoc :problem m)))))]
+                             (if (r/err? x)
+                               (reduced (assoc x :project id))
+                               (r/map-ok acc #(conj % (:ok x))))))
+                         (r/ok [])
+                         (sort-by key rows))))))))
 
 (defn- label-files
   "The compose files docker recorded on a project's containers (`ls`

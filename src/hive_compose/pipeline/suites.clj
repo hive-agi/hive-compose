@@ -32,6 +32,7 @@
             [hive-compose.boundary.runs :as runs]
             [hive-compose.pipeline.stacks :as stacks]
             [hive-compose.port :as port]
+            [hive-compose.promote.config :as config]
             [hive-compose.promote.env :as env]
             [hive-compose.promote.otel :as otel]
             [hive-compose.promote.stack-run :as stack-run]
@@ -644,9 +645,16 @@
             (cond
               dry-run?
               (r/map-ok (stacks/plan ctx' {:stack stack-id :run run :extra extra})
-                        (fn [p] {:run run :stack stack-id :dry-run? true :reused? reuse? :cells cells
-                                 :plan (:diff p) :text (:text p)
-                                 :runners (mapv shown-spec specs)}))
+                        (fn [p] (let [problems (config/project-problems
+                                                (:settings ctx) (distinct (map :project cells))
+                                                (:exists? ctx))]
+                                  (cond-> {:run run :stack stack-id :dry-run? true :reused? reuse? :cells cells
+                                           :plan (:diff p) :text (:text p)
+                                           :runners (mapv shown-spec specs)}
+                                    ;; the SAME preflight `plan` answers with: a cell whose
+                                    ;; project lacks a declared generated path is not runnable
+                                    (seq problems) (assoc :problems problems
+                                                          :runnable? false)))))
 
               reuse?
               (on-reused-run! ctx' info plan specs)

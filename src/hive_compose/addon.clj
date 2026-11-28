@@ -211,7 +211,7 @@
   (array-map
    "help" "this list"
    "status" "active sections: services, idle time, reaper countdown, host programs"
-   "targets" "what each configured project offers as a target: services and native profiles"
+   "targets" "what each configured project offers as a target: services, native profiles and the generated paths it declares but lacks. project=A,B scopes the listing to those projects (default every configured one); a scoped call never reads a project it was not asked about, so an unrelated registered project whose files are gone cannot fail it"
    "programs" "host programs each project declares, how each starts, whether its nREPL answers"
    "up" "start a section alongside the others; refused while processes of a dead docker daemon hold its volumes or ports. target|profile; no_deps (only the named services), wait (until healthy), env {VAR value | VAR {\"pass\": path}}, allow_orphans (go ahead anyway); refused when another live section holds a service it would recreate (other compose files, dir or env), naming the section and its agents, unless allow_shared"
    "switch" "make a section current, stopping what only the previous one needed. same params as up"
@@ -382,7 +382,7 @@
       (case command
         "status" (r/ok (cond-> (assoc (ops/status ctx) :last-pass (:last-pass @(:state a)))
                          (:api @(:state a)) (assoc :api (:api @(:state a)))))
-        "targets" (ops/targets ctx)
+        "targets" (ops/targets ctx (some-> (param params "project") str))
         "programs" (ops/programs ctx)
         "up" (announced ctx (on-effective (fn [p _ _] (guard p :up false #(ops/up-profile! ctx p)))))
         "switch" (announced ctx (on-effective (fn [p _ _] (guard p :up false #(ops/switch-profile! ctx p)))))
@@ -487,7 +487,7 @@
                               "allow_orphans" {:type "boolean" :description "[up|switch|restart] go ahead although processes a dead docker daemon left running still hold the section's volumes or ports (refused by default, naming them)"}
                               "allow_shared" {:type "boolean" :description "[up|switch|restart] recreate a service another live section holds (refused by default, naming the holder section and its agents)"}
                               "env" {:type "object" :description "[up|switch|restart] extra environment for compose interpolation, e.g. {\"HOST_GATEWAY_IP\": \"192.168.1.5\"}; a value {\"pass\": \"<store path>\"} is read from pass when the containers are created, and shown only as pass:<path>. The section remembers it for later up/restart/reaper passes (status call-env-keys); a null value (\"VAR\": null) forgets VAR (a no-op when not remembered); a reload that changes VAR's declared value forgets it too"}
-                              "project" {:type "string" :description "[touch] with no target: only the sections of this project; [nrepl] only this project's routes; [flaky] only runs against this project"}
+                              "project" {:type "string" :description "[targets] scope the listing to these configured projects (A,B; default every one: a scoped call never reads a project it was not asked about); [touch] with no target: only the sections of this project; [nrepl] only this project's routes; [flaky] only runs against this project"}
                               "suite" {:type "string" :description "[flaky] only cases of this suite"}
                               "limit" {:type "integer" :description "[flaky] how many ranked cases (default 20)"}
                               "agent" {:type "string" :description "[claim|release] the agent claiming; defaults to the caller's agent_id"}

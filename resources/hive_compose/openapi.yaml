@@ -120,8 +120,12 @@ paths:
   /v1/targets:
     post:
       operationId: targets
-      summary: 'what each configured project offers as a target: services and native profiles'
-      description: 'what each configured project offers as a target: services and native profiles'
+      summary: 'what each configured project offers as a target: services, native profiles and the generated paths
+        it declares'
+      description: 'what each configured project offers as a target: services, native profiles and the generated
+        paths it declares but lacks. project=A,B scopes the listing to those projects (default every configured
+        one); a scoped call never reads a project it was not asked about, so an unrelated registered project whose
+        files are gone cannot fail it'
       tags:
       - sections
       x-hive-call-op: targets
@@ -1450,244 +1454,8 @@ components:
             - dir
             - started-at
         profile:
-          type: object
-          properties:
-            id:
-              type: string
-              pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/-]*$
-            dir:
-              type: string
-              minLength: 1
-            files:
-              type: array
-              items:
-                type: string
-                minLength: 1
-            project:
-              type: string
-              pattern: ^[a-z0-9][a-z0-9_-]*$
-            compose-profiles:
-              type: array
-              items:
-                type: string
-                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/-]*$
-            services:
-              type: array
-              items:
-                type: string
-                minLength: 1
-            programs:
-              type: array
-              items:
-                type: object
-                properties:
-                  id:
-                    type: string
-                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
-                  dir:
-                    type: string
-                    minLength: 1
-                  command:
-                    anyOf:
-                    - type: string
-                      minLength: 1
-                    - type: array
-                      items:
-                        type: string
-                        minLength: 1
-                      minItems: 1
-                  kind:
-                    type: string
-                    enum:
-                    - shadow
-                    - deps
-                    - lein
-                    - bb
-                    - plain
-                  nrepl-port:
-                    type: integer
-                    minimum: 1
-                    maximum: 65535
-                  with:
-                    type: array
-                    items:
-                      type: string
-                      minLength: 1
-                  env:
-                    type: object
-                    additionalProperties:
-                      anyOf:
-                      - type: string
-                      - type: object
-                        properties:
-                          pass:
-                            type: string
-                            minLength: 1
-                        required:
-                        - pass
-                        additionalProperties: false
-                  description:
-                    type: string
-                required:
-                - id
-                - dir
-            env:
-              type: object
-              additionalProperties:
-                anyOf:
-                - type: string
-                - type: object
-                  properties:
-                    pass:
-                      type: string
-                      minLength: 1
-                  required:
-                  - pass
-                  additionalProperties: false
-            call-env:
-              type: object
-              additionalProperties:
-                anyOf:
-                - type: string
-                - type: object
-                  properties:
-                    pass:
-                      type: string
-                      minLength: 1
-                  required:
-                  - pass
-                  additionalProperties: false
-            inputs-from:
-              type: string
-              pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/-]*$
-            wait?:
-              type: boolean
-            no-deps?:
-              type: boolean
-            ttl-minutes:
-              type: integer
-              minimum: 1
-            idle-action:
-              type: string
-              enum:
-              - stop
-              - down
-              - none
-            activity:
-              type: array
-              items:
-                type: string
-                enum:
-                - nrepl
-                - published
-                - cpu
-              uniqueItems: true
-            description:
-              type: string
-          required:
-          - id
-          - dir
-        claims:
-          type: object
-          additionalProperties:
-            type: object
-            properties:
-              since:
-                type: integer
-              seen:
-                type: integer
-              note:
-                type: string
-              swarm?:
-                type: boolean
-              until:
-                type: integer
-            required:
-            - since
-            - seen
-        orphaned-at:
-          type: integer
-        inputs:
-          type: string
-          enum:
-          - assumed
-        usage:
-          type: object
-          properties:
-            at:
-              type: integer
-            in-use?:
-              type: boolean
-            by:
-              type: array
-              items:
-                type: object
-                properties: {}
-            sources:
-              type: array
-              items:
-                type: string
-          required:
-          - at
-          - in-use?
-          - by
-      required:
-      - id
-      - project
-      - services
-      - started-at
-      - last-touch
-      x-source: generated
-      x-malli: 'malli: hive-compose.schema/Active @ origin/staging'
-    ActiveMap:
-      type: object
-      additionalProperties:
-        type: object
-        properties:
-          id:
-            type: string
-            pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/-]*$
-          project:
-            type: string
-          services:
-            type: array
-            items:
-              type: string
-          needs:
-            type: array
-            items:
-              type: string
-          started-at:
-            type: integer
-          last-touch:
-            type: integer
-          programs:
-            type: object
-            additionalProperties:
-              type: object
-              properties:
-                id:
-                  type: string
-                pid:
-                  type: integer
-                log:
-                  type: string
-                dir:
-                  type: string
-                started-at:
-                  type: integer
-                kind:
-                  type: string
-                nrepl-port:
-                  type: integer
-              required:
-              - id
-              - pid
-              - log
-              - dir
-              - started-at
-          profile:
-            type: object
+          allOf:
+          - type: object
             properties:
               id:
                 type: string
@@ -1713,6 +1481,8 @@ components:
                 items:
                   type: string
                   minLength: 1
+              compose?:
+                type: boolean
               programs:
                 type: array
                 items:
@@ -1824,6 +1594,248 @@ components:
             required:
             - id
             - dir
+          - {}
+        claims:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              since:
+                type: integer
+              seen:
+                type: integer
+              note:
+                type: string
+              swarm?:
+                type: boolean
+              until:
+                type: integer
+            required:
+            - since
+            - seen
+        orphaned-at:
+          type: integer
+        inputs:
+          type: string
+          enum:
+          - assumed
+        usage:
+          type: object
+          properties:
+            at:
+              type: integer
+            in-use?:
+              type: boolean
+            by:
+              type: array
+              items:
+                type: object
+                properties: {}
+            sources:
+              type: array
+              items:
+                type: string
+          required:
+          - at
+          - in-use?
+          - by
+      required:
+      - id
+      - project
+      - services
+      - started-at
+      - last-touch
+      x-source: generated
+      x-malli: 'malli: hive-compose.schema/Active @ origin/staging'
+    ActiveMap:
+      type: object
+      additionalProperties:
+        type: object
+        properties:
+          id:
+            type: string
+            pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/-]*$
+          project:
+            type: string
+          services:
+            type: array
+            items:
+              type: string
+          needs:
+            type: array
+            items:
+              type: string
+          started-at:
+            type: integer
+          last-touch:
+            type: integer
+          programs:
+            type: object
+            additionalProperties:
+              type: object
+              properties:
+                id:
+                  type: string
+                pid:
+                  type: integer
+                log:
+                  type: string
+                dir:
+                  type: string
+                started-at:
+                  type: integer
+                kind:
+                  type: string
+                nrepl-port:
+                  type: integer
+              required:
+              - id
+              - pid
+              - log
+              - dir
+              - started-at
+          profile:
+            allOf:
+            - type: object
+              properties:
+                id:
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/-]*$
+                dir:
+                  type: string
+                  minLength: 1
+                files:
+                  type: array
+                  items:
+                    type: string
+                    minLength: 1
+                project:
+                  type: string
+                  pattern: ^[a-z0-9][a-z0-9_-]*$
+                compose-profiles:
+                  type: array
+                  items:
+                    type: string
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/-]*$
+                services:
+                  type: array
+                  items:
+                    type: string
+                    minLength: 1
+                compose?:
+                  type: boolean
+                programs:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                        pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
+                      dir:
+                        type: string
+                        minLength: 1
+                      command:
+                        anyOf:
+                        - type: string
+                          minLength: 1
+                        - type: array
+                          items:
+                            type: string
+                            minLength: 1
+                          minItems: 1
+                      kind:
+                        type: string
+                        enum:
+                        - shadow
+                        - deps
+                        - lein
+                        - bb
+                        - plain
+                      nrepl-port:
+                        type: integer
+                        minimum: 1
+                        maximum: 65535
+                      with:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                      env:
+                        type: object
+                        additionalProperties:
+                          anyOf:
+                          - type: string
+                          - type: object
+                            properties:
+                              pass:
+                                type: string
+                                minLength: 1
+                            required:
+                            - pass
+                            additionalProperties: false
+                      description:
+                        type: string
+                    required:
+                    - id
+                    - dir
+                env:
+                  type: object
+                  additionalProperties:
+                    anyOf:
+                    - type: string
+                    - type: object
+                      properties:
+                        pass:
+                          type: string
+                          minLength: 1
+                      required:
+                      - pass
+                      additionalProperties: false
+                call-env:
+                  type: object
+                  additionalProperties:
+                    anyOf:
+                    - type: string
+                    - type: object
+                      properties:
+                        pass:
+                          type: string
+                          minLength: 1
+                      required:
+                      - pass
+                      additionalProperties: false
+                inputs-from:
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/-]*$
+                wait?:
+                  type: boolean
+                no-deps?:
+                  type: boolean
+                ttl-minutes:
+                  type: integer
+                  minimum: 1
+                idle-action:
+                  type: string
+                  enum:
+                  - stop
+                  - down
+                  - none
+                activity:
+                  type: array
+                  items:
+                    type: string
+                    enum:
+                    - nrepl
+                    - published
+                    - cpu
+                  uniqueItems: true
+                description:
+                  type: string
+              required:
+              - id
+              - dir
+            - {}
           claims:
             type: object
             additionalProperties:
@@ -1943,6 +1955,22 @@ components:
         additionalProperties: false
       x-source: generated
       x-malli: 'malli: hive-compose.schema/EnvValue @ origin/staging'
+    GeneratedPath:
+      type: object
+      properties:
+        path:
+          type: string
+          minLength: 1
+        generator:
+          type: string
+          minLength: 1
+        manifest:
+          type: string
+          minLength: 1
+      required:
+      - path
+      x-source: generated
+      x-malli: 'malli: hive-compose.schema/GeneratedPath @ origin/staging'
     IdleAction:
       type: string
       enum:
@@ -2082,143 +2110,147 @@ components:
       x-source: generated
       x-malli: 'malli: hive-compose.schema/Needs @ origin/staging'
     Profile:
-      type: object
-      properties:
-        id:
-          type: string
-          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/-]*$
-        dir:
-          type: string
-          minLength: 1
-        files:
-          type: array
-          items:
-            type: string
-            minLength: 1
-        project:
-          type: string
-          pattern: ^[a-z0-9][a-z0-9_-]*$
-        compose-profiles:
-          type: array
-          items:
+      allOf:
+      - type: object
+        properties:
+          id:
             type: string
             pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/-]*$
-        services:
-          type: array
-          items:
+          dir:
             type: string
             minLength: 1
-        programs:
-          type: array
-          items:
-            type: object
-            properties:
-              id:
-                type: string
-                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
-              dir:
-                type: string
-                minLength: 1
-              command:
-                anyOf:
-                - type: string
+          files:
+            type: array
+            items:
+              type: string
+              minLength: 1
+          project:
+            type: string
+            pattern: ^[a-z0-9][a-z0-9_-]*$
+          compose-profiles:
+            type: array
+            items:
+              type: string
+              pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/-]*$
+          services:
+            type: array
+            items:
+              type: string
+              minLength: 1
+          compose?:
+            type: boolean
+          programs:
+            type: array
+            items:
+              type: object
+              properties:
+                id:
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
+                dir:
+                  type: string
                   minLength: 1
-                - type: array
+                command:
+                  anyOf:
+                  - type: string
+                    minLength: 1
+                  - type: array
+                    items:
+                      type: string
+                      minLength: 1
+                    minItems: 1
+                kind:
+                  type: string
+                  enum:
+                  - shadow
+                  - deps
+                  - lein
+                  - bb
+                  - plain
+                nrepl-port:
+                  type: integer
+                  minimum: 1
+                  maximum: 65535
+                with:
+                  type: array
                   items:
                     type: string
                     minLength: 1
-                  minItems: 1
-              kind:
-                type: string
-                enum:
-                - shadow
-                - deps
-                - lein
-                - bb
-                - plain
-              nrepl-port:
-                type: integer
-                minimum: 1
-                maximum: 65535
-              with:
-                type: array
-                items:
+                env:
+                  type: object
+                  additionalProperties:
+                    anyOf:
+                    - type: string
+                    - type: object
+                      properties:
+                        pass:
+                          type: string
+                          minLength: 1
+                      required:
+                      - pass
+                      additionalProperties: false
+                description:
                   type: string
-                  minLength: 1
-              env:
-                type: object
-                additionalProperties:
-                  anyOf:
-                  - type: string
-                  - type: object
-                    properties:
-                      pass:
-                        type: string
-                        minLength: 1
-                    required:
-                    - pass
-                    additionalProperties: false
-              description:
-                type: string
-            required:
-            - id
-            - dir
-        env:
-          type: object
-          additionalProperties:
-            anyOf:
-            - type: string
-            - type: object
-              properties:
-                pass:
-                  type: string
-                  minLength: 1
               required:
-              - pass
-              additionalProperties: false
-        call-env:
-          type: object
-          additionalProperties:
-            anyOf:
-            - type: string
-            - type: object
-              properties:
-                pass:
-                  type: string
-                  minLength: 1
-              required:
-              - pass
-              additionalProperties: false
-        inputs-from:
-          type: string
-          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/-]*$
-        wait?:
-          type: boolean
-        no-deps?:
-          type: boolean
-        ttl-minutes:
-          type: integer
-          minimum: 1
-        idle-action:
-          type: string
-          enum:
-          - stop
-          - down
-          - none
-        activity:
-          type: array
-          items:
+              - id
+              - dir
+          env:
+            type: object
+            additionalProperties:
+              anyOf:
+              - type: string
+              - type: object
+                properties:
+                  pass:
+                    type: string
+                    minLength: 1
+                required:
+                - pass
+                additionalProperties: false
+          call-env:
+            type: object
+            additionalProperties:
+              anyOf:
+              - type: string
+              - type: object
+                properties:
+                  pass:
+                    type: string
+                    minLength: 1
+                required:
+                - pass
+                additionalProperties: false
+          inputs-from:
+            type: string
+            pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/-]*$
+          wait?:
+            type: boolean
+          no-deps?:
+            type: boolean
+          ttl-minutes:
+            type: integer
+            minimum: 1
+          idle-action:
             type: string
             enum:
-            - nrepl
-            - published
-            - cpu
-          uniqueItems: true
-        description:
-          type: string
-      required:
-      - id
-      - dir
+            - stop
+            - down
+            - none
+          activity:
+            type: array
+            items:
+              type: string
+              enum:
+              - nrepl
+              - published
+              - cpu
+            uniqueItems: true
+          description:
+            type: string
+        required:
+        - id
+        - dir
+      - {}
       x-source: generated
       x-malli: 'malli: hive-compose.schema/Profile @ origin/staging'
     ProfileId:
@@ -2282,212 +2314,232 @@ components:
       x-source: generated
       x-malli: 'malli: hive-compose.schema/Program @ origin/staging'
     Project:
-      type: object
-      properties:
-        id:
-          type: string
-          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
-        dir:
-          type: string
-          minLength: 1
-        files:
-          type: array
-          items:
+      allOf:
+      - type: object
+        properties:
+          id:
+            type: string
+            pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
+          dir:
             type: string
             minLength: 1
-        name:
-          type: string
-          pattern: ^[a-z0-9][a-z0-9_-]*$
-        programs:
-          type: array
-          items:
-            type: object
-            properties:
-              id:
-                type: string
-                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
-              dir:
-                type: string
-                minLength: 1
-              command:
-                anyOf:
-                - type: string
+          files:
+            type: array
+            items:
+              type: string
+              minLength: 1
+          name:
+            type: string
+            pattern: ^[a-z0-9][a-z0-9_-]*$
+          compose?:
+            type: boolean
+          programs:
+            type: array
+            items:
+              type: object
+              properties:
+                id:
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
+                dir:
+                  type: string
                   minLength: 1
-                - type: array
+                command:
+                  anyOf:
+                  - type: string
+                    minLength: 1
+                  - type: array
+                    items:
+                      type: string
+                      minLength: 1
+                    minItems: 1
+                kind:
+                  type: string
+                  enum:
+                  - shadow
+                  - deps
+                  - lein
+                  - bb
+                  - plain
+                nrepl-port:
+                  type: integer
+                  minimum: 1
+                  maximum: 65535
+                with:
+                  type: array
                   items:
                     type: string
                     minLength: 1
-                  minItems: 1
-              kind:
-                type: string
-                enum:
-                - shadow
-                - deps
-                - lein
-                - bb
-                - plain
-              nrepl-port:
-                type: integer
-                minimum: 1
-                maximum: 65535
-              with:
-                type: array
-                items:
+                env:
+                  type: object
+                  additionalProperties:
+                    anyOf:
+                    - type: string
+                    - type: object
+                      properties:
+                        pass:
+                          type: string
+                          minLength: 1
+                      required:
+                      - pass
+                      additionalProperties: false
+                description:
                   type: string
-                  minLength: 1
-              env:
-                type: object
-                additionalProperties:
-                  anyOf:
-                  - type: string
-                  - type: object
-                    properties:
-                      pass:
-                        type: string
-                        minLength: 1
-                    required:
-                    - pass
-                    additionalProperties: false
-              description:
-                type: string
-            required:
-            - id
-            - dir
-        env:
-          type: object
-          additionalProperties:
-            anyOf:
-            - type: string
-            - type: object
-              properties:
-                pass:
-                  type: string
-                  minLength: 1
               required:
-              - pass
-              additionalProperties: false
-        wait?:
-          type: boolean
-        ttl-minutes:
-          type: integer
-          minimum: 1
-        idle-action:
-          type: string
-          enum:
-          - stop
-          - down
-          - none
-        activity:
-          type: array
-          items:
-            type: string
-            enum:
-            - nrepl
-            - published
-            - cpu
-          uniqueItems: true
-        provides:
-          type: object
-          additionalProperties:
+              - id
+              - dir
+          env:
             type: object
-            properties:
-              service:
-                type: string
-                minLength: 1
-              version:
-                type: string
-                pattern: ^[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?\z
-              env:
-                type: object
-                additionalProperties:
-                  anyOf:
-                  - type: string
-                  - type: object
-                    properties:
-                      pass:
-                        type: string
-                        minLength: 1
-                    required:
-                    - pass
-                    additionalProperties: false
-              tenancy:
-                type: object
+            additionalProperties:
+              anyOf:
+              - type: string
+              - type: object
                 properties:
-                  env:
+                  pass:
                     type: string
                     minLength: 1
                 required:
-                - env
-              port:
-                type: integer
-                minimum: 1
-                maximum: 65535
-              resources:
-                anyOf:
-                - const: unbounded
-                - type: object
-                  properties:
-                    mem:
-                      anyOf:
-                      - type: integer
-                        minimum: 1
-                      - type: string
-                        pattern: ^[0-9]+(?:[kKmMgGtT][bB]?|[bB])?\z
-                    cpus:
-                      allOf:
-                      - type: number
-                      - type: number
-                        exclusiveMinimum: 0
-                    jvm?:
-                      type: boolean
-                  additionalProperties: false
-              description:
-                type: string
-            required:
-            - service
-        needs:
-          type: object
-          additionalProperties:
-            type: object
-            properties:
-              version:
-                type: string
-                pattern: '^(?:\*|[~^]?[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?|(?:>=|<=|>|<|=)[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?(?:
-                  +(?:>=|<=|>|<|=)[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?)*)\z'
-              share?:
-                type: boolean
-              provider:
-                type: string
-                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*\z
-              services:
-                type: array
-                items:
+                - pass
+                additionalProperties: false
+          wait?:
+            type: boolean
+          ttl-minutes:
+            type: integer
+            minimum: 1
+          idle-action:
+            type: string
+            enum:
+            - stop
+            - down
+            - none
+          activity:
+            type: array
+            items:
+              type: string
+              enum:
+              - nrepl
+              - published
+              - cpu
+            uniqueItems: true
+          generated:
+            type: array
+            items:
+              type: object
+              properties:
+                path:
                   type: string
                   minLength: 1
-              via:
-                type: string
-              resources:
-                anyOf:
-                - const: unbounded
-                - type: object
+                generator:
+                  type: string
+                  minLength: 1
+                manifest:
+                  type: string
+                  minLength: 1
+              required:
+              - path
+          provides:
+            type: object
+            additionalProperties:
+              type: object
+              properties:
+                service:
+                  type: string
+                  minLength: 1
+                version:
+                  type: string
+                  pattern: ^[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?\z
+                env:
+                  type: object
+                  additionalProperties:
+                    anyOf:
+                    - type: string
+                    - type: object
+                      properties:
+                        pass:
+                          type: string
+                          minLength: 1
+                      required:
+                      - pass
+                      additionalProperties: false
+                tenancy:
+                  type: object
                   properties:
-                    mem:
-                      anyOf:
-                      - type: integer
-                        minimum: 1
-                      - type: string
-                        pattern: ^[0-9]+(?:[kKmMgGtT][bB]?|[bB])?\z
-                    cpus:
-                      allOf:
-                      - type: number
-                      - type: number
-                        exclusiveMinimum: 0
-                    jvm?:
-                      type: boolean
-                  additionalProperties: false
-      required:
-      - id
-      - dir
+                    env:
+                      type: string
+                      minLength: 1
+                  required:
+                  - env
+                port:
+                  type: integer
+                  minimum: 1
+                  maximum: 65535
+                resources:
+                  anyOf:
+                  - const: unbounded
+                  - type: object
+                    properties:
+                      mem:
+                        anyOf:
+                        - type: integer
+                          minimum: 1
+                        - type: string
+                          pattern: ^[0-9]+(?:[kKmMgGtT][bB]?|[bB])?\z
+                      cpus:
+                        allOf:
+                        - type: number
+                        - type: number
+                          exclusiveMinimum: 0
+                      jvm?:
+                        type: boolean
+                    additionalProperties: false
+                description:
+                  type: string
+              required:
+              - service
+          needs:
+            type: object
+            additionalProperties:
+              type: object
+              properties:
+                version:
+                  type: string
+                  pattern: '^(?:\*|[~^]?[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?|(?:>=|<=|>|<|=)[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?(?:
+                    +(?:>=|<=|>|<|=)[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?)*)\z'
+                share?:
+                  type: boolean
+                provider:
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*\z
+                services:
+                  type: array
+                  items:
+                    type: string
+                    minLength: 1
+                via:
+                  type: string
+                resources:
+                  anyOf:
+                  - const: unbounded
+                  - type: object
+                    properties:
+                      mem:
+                        anyOf:
+                        - type: integer
+                          minimum: 1
+                        - type: string
+                          pattern: ^[0-9]+(?:[kKmMgGtT][bB]?|[bB])?\z
+                      cpus:
+                        allOf:
+                        - type: number
+                        - type: number
+                          exclusiveMinimum: 0
+                      jvm?:
+                        type: boolean
+                    additionalProperties: false
+        required:
+        - id
+        - dir
+      - {}
       x-source: generated
       x-malli: 'malli: hive-compose.schema/Project @ origin/staging'
     Provide:
@@ -2772,352 +2824,376 @@ components:
         projects:
           type: object
           additionalProperties:
-            type: object
-            properties:
-              id:
-                type: string
-                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
-              dir:
-                type: string
-                minLength: 1
-              files:
-                type: array
-                items:
+            allOf:
+            - type: object
+              properties:
+                id:
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
+                dir:
                   type: string
                   minLength: 1
-              name:
-                type: string
-                pattern: ^[a-z0-9][a-z0-9_-]*$
-              programs:
-                type: array
-                items:
-                  type: object
-                  properties:
-                    id:
-                      type: string
-                      pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
-                    dir:
-                      type: string
-                      minLength: 1
-                    command:
-                      anyOf:
-                      - type: string
+                files:
+                  type: array
+                  items:
+                    type: string
+                    minLength: 1
+                name:
+                  type: string
+                  pattern: ^[a-z0-9][a-z0-9_-]*$
+                compose?:
+                  type: boolean
+                programs:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                        pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
+                      dir:
+                        type: string
                         minLength: 1
-                      - type: array
+                      command:
+                        anyOf:
+                        - type: string
+                          minLength: 1
+                        - type: array
+                          items:
+                            type: string
+                            minLength: 1
+                          minItems: 1
+                      kind:
+                        type: string
+                        enum:
+                        - shadow
+                        - deps
+                        - lein
+                        - bb
+                        - plain
+                      nrepl-port:
+                        type: integer
+                        minimum: 1
+                        maximum: 65535
+                      with:
+                        type: array
                         items:
                           type: string
                           minLength: 1
-                        minItems: 1
-                    kind:
-                      type: string
-                      enum:
-                      - shadow
-                      - deps
-                      - lein
-                      - bb
-                      - plain
-                    nrepl-port:
-                      type: integer
-                      minimum: 1
-                      maximum: 65535
-                    with:
-                      type: array
-                      items:
+                      env:
+                        type: object
+                        additionalProperties:
+                          anyOf:
+                          - type: string
+                          - type: object
+                            properties:
+                              pass:
+                                type: string
+                                minLength: 1
+                            required:
+                            - pass
+                            additionalProperties: false
+                      description:
                         type: string
-                        minLength: 1
-                    env:
-                      type: object
-                      additionalProperties:
-                        anyOf:
-                        - type: string
-                        - type: object
-                          properties:
-                            pass:
-                              type: string
-                              minLength: 1
-                          required:
-                          - pass
-                          additionalProperties: false
-                    description:
-                      type: string
-                  required:
-                  - id
-                  - dir
-              env:
-                type: object
-                additionalProperties:
-                  anyOf:
-                  - type: string
-                  - type: object
-                    properties:
-                      pass:
-                        type: string
-                        minLength: 1
                     required:
-                    - pass
-                    additionalProperties: false
-              wait?:
-                type: boolean
-              ttl-minutes:
-                type: integer
-                minimum: 1
-              idle-action:
-                type: string
-                enum:
-                - stop
-                - down
-                - none
-              activity:
-                type: array
-                items:
-                  type: string
-                  enum:
-                  - nrepl
-                  - published
-                  - cpu
-                uniqueItems: true
-              provides:
-                type: object
-                additionalProperties:
+                    - id
+                    - dir
+                env:
                   type: object
-                  properties:
-                    service:
-                      type: string
-                      minLength: 1
-                    version:
-                      type: string
-                      pattern: ^[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?\z
-                    env:
-                      type: object
-                      additionalProperties:
-                        anyOf:
-                        - type: string
-                        - type: object
-                          properties:
-                            pass:
-                              type: string
-                              minLength: 1
-                          required:
-                          - pass
-                          additionalProperties: false
-                    tenancy:
-                      type: object
+                  additionalProperties:
+                    anyOf:
+                    - type: string
+                    - type: object
                       properties:
-                        env:
+                        pass:
                           type: string
                           minLength: 1
                       required:
-                      - env
-                    port:
-                      type: integer
-                      minimum: 1
-                      maximum: 65535
-                    resources:
-                      anyOf:
-                      - const: unbounded
-                      - type: object
-                        properties:
-                          mem:
-                            anyOf:
-                            - type: integer
-                              minimum: 1
-                            - type: string
-                              pattern: ^[0-9]+(?:[kKmMgGtT][bB]?|[bB])?\z
-                          cpus:
-                            allOf:
-                            - type: number
-                            - type: number
-                              exclusiveMinimum: 0
-                          jvm?:
-                            type: boolean
-                        additionalProperties: false
-                    description:
-                      type: string
-                  required:
-                  - service
-              needs:
-                type: object
-                additionalProperties:
-                  type: object
-                  properties:
-                    version:
-                      type: string
-                      pattern: '^(?:\*|[~^]?[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?|(?:>=|<=|>|<|=)[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?(?:
-                        +(?:>=|<=|>|<|=)[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?)*)\z'
-                    share?:
-                      type: boolean
-                    provider:
-                      type: string
-                      pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*\z
-                    services:
-                      type: array
-                      items:
+                      - pass
+                      additionalProperties: false
+                wait?:
+                  type: boolean
+                ttl-minutes:
+                  type: integer
+                  minimum: 1
+                idle-action:
+                  type: string
+                  enum:
+                  - stop
+                  - down
+                  - none
+                activity:
+                  type: array
+                  items:
+                    type: string
+                    enum:
+                    - nrepl
+                    - published
+                    - cpu
+                  uniqueItems: true
+                generated:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      path:
                         type: string
                         minLength: 1
-                    via:
-                      type: string
-                    resources:
-                      anyOf:
-                      - const: unbounded
-                      - type: object
-                        properties:
-                          mem:
-                            anyOf:
-                            - type: integer
-                              minimum: 1
-                            - type: string
-                              pattern: ^[0-9]+(?:[kKmMgGtT][bB]?|[bB])?\z
-                          cpus:
-                            allOf:
-                            - type: number
-                            - type: number
-                              exclusiveMinimum: 0
-                          jvm?:
-                            type: boolean
-                        additionalProperties: false
-            required:
-            - id
-            - dir
-        profiles:
-          type: object
-          additionalProperties:
-            type: object
-            properties:
-              id:
-                type: string
-                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/-]*$
-              dir:
-                type: string
-                minLength: 1
-              files:
-                type: array
-                items:
-                  type: string
-                  minLength: 1
-              project:
-                type: string
-                pattern: ^[a-z0-9][a-z0-9_-]*$
-              compose-profiles:
-                type: array
-                items:
-                  type: string
-                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/-]*$
-              services:
-                type: array
-                items:
-                  type: string
-                  minLength: 1
-              programs:
-                type: array
-                items:
-                  type: object
-                  properties:
-                    id:
-                      type: string
-                      pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
-                    dir:
-                      type: string
-                      minLength: 1
-                    command:
-                      anyOf:
-                      - type: string
+                      generator:
+                        type: string
                         minLength: 1
-                      - type: array
+                      manifest:
+                        type: string
+                        minLength: 1
+                    required:
+                    - path
+                provides:
+                  type: object
+                  additionalProperties:
+                    type: object
+                    properties:
+                      service:
+                        type: string
+                        minLength: 1
+                      version:
+                        type: string
+                        pattern: ^[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?\z
+                      env:
+                        type: object
+                        additionalProperties:
+                          anyOf:
+                          - type: string
+                          - type: object
+                            properties:
+                              pass:
+                                type: string
+                                minLength: 1
+                            required:
+                            - pass
+                            additionalProperties: false
+                      tenancy:
+                        type: object
+                        properties:
+                          env:
+                            type: string
+                            minLength: 1
+                        required:
+                        - env
+                      port:
+                        type: integer
+                        minimum: 1
+                        maximum: 65535
+                      resources:
+                        anyOf:
+                        - const: unbounded
+                        - type: object
+                          properties:
+                            mem:
+                              anyOf:
+                              - type: integer
+                                minimum: 1
+                              - type: string
+                                pattern: ^[0-9]+(?:[kKmMgGtT][bB]?|[bB])?\z
+                            cpus:
+                              allOf:
+                              - type: number
+                              - type: number
+                                exclusiveMinimum: 0
+                            jvm?:
+                              type: boolean
+                          additionalProperties: false
+                      description:
+                        type: string
+                    required:
+                    - service
+                needs:
+                  type: object
+                  additionalProperties:
+                    type: object
+                    properties:
+                      version:
+                        type: string
+                        pattern: '^(?:\*|[~^]?[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?|(?:>=|<=|>|<|=)[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?(?:
+                          +(?:>=|<=|>|<|=)[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?)*)\z'
+                      share?:
+                        type: boolean
+                      provider:
+                        type: string
+                        pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*\z
+                      services:
+                        type: array
                         items:
                           type: string
                           minLength: 1
-                        minItems: 1
-                    kind:
-                      type: string
-                      enum:
-                      - shadow
-                      - deps
-                      - lein
-                      - bb
-                      - plain
-                    nrepl-port:
-                      type: integer
-                      minimum: 1
-                      maximum: 65535
-                    with:
-                      type: array
-                      items:
+                      via:
                         type: string
-                        minLength: 1
-                    env:
-                      type: object
-                      additionalProperties:
+                      resources:
                         anyOf:
-                        - type: string
+                        - const: unbounded
                         - type: object
                           properties:
-                            pass:
-                              type: string
-                              minLength: 1
-                          required:
-                          - pass
+                            mem:
+                              anyOf:
+                              - type: integer
+                                minimum: 1
+                              - type: string
+                                pattern: ^[0-9]+(?:[kKmMgGtT][bB]?|[bB])?\z
+                            cpus:
+                              allOf:
+                              - type: number
+                              - type: number
+                                exclusiveMinimum: 0
+                            jvm?:
+                              type: boolean
                           additionalProperties: false
-                    description:
-                      type: string
-                  required:
-                  - id
-                  - dir
-              env:
-                type: object
-                additionalProperties:
-                  anyOf:
-                  - type: string
-                  - type: object
+              required:
+              - id
+              - dir
+            - {}
+        profiles:
+          type: object
+          additionalProperties:
+            allOf:
+            - type: object
+              properties:
+                id:
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/-]*$
+                dir:
+                  type: string
+                  minLength: 1
+                files:
+                  type: array
+                  items:
+                    type: string
+                    minLength: 1
+                project:
+                  type: string
+                  pattern: ^[a-z0-9][a-z0-9_-]*$
+                compose-profiles:
+                  type: array
+                  items:
+                    type: string
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/-]*$
+                services:
+                  type: array
+                  items:
+                    type: string
+                    minLength: 1
+                compose?:
+                  type: boolean
+                programs:
+                  type: array
+                  items:
+                    type: object
                     properties:
-                      pass:
+                      id:
+                        type: string
+                        pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
+                      dir:
                         type: string
                         minLength: 1
-                    required:
-                    - pass
-                    additionalProperties: false
-              call-env:
-                type: object
-                additionalProperties:
-                  anyOf:
-                  - type: string
-                  - type: object
-                    properties:
-                      pass:
+                      command:
+                        anyOf:
+                        - type: string
+                          minLength: 1
+                        - type: array
+                          items:
+                            type: string
+                            minLength: 1
+                          minItems: 1
+                      kind:
                         type: string
-                        minLength: 1
+                        enum:
+                        - shadow
+                        - deps
+                        - lein
+                        - bb
+                        - plain
+                      nrepl-port:
+                        type: integer
+                        minimum: 1
+                        maximum: 65535
+                      with:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                      env:
+                        type: object
+                        additionalProperties:
+                          anyOf:
+                          - type: string
+                          - type: object
+                            properties:
+                              pass:
+                                type: string
+                                minLength: 1
+                            required:
+                            - pass
+                            additionalProperties: false
+                      description:
+                        type: string
                     required:
-                    - pass
-                    additionalProperties: false
-              inputs-from:
-                type: string
-                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/-]*$
-              wait?:
-                type: boolean
-              no-deps?:
-                type: boolean
-              ttl-minutes:
-                type: integer
-                minimum: 1
-              idle-action:
-                type: string
-                enum:
-                - stop
-                - down
-                - none
-              activity:
-                type: array
-                items:
+                    - id
+                    - dir
+                env:
+                  type: object
+                  additionalProperties:
+                    anyOf:
+                    - type: string
+                    - type: object
+                      properties:
+                        pass:
+                          type: string
+                          minLength: 1
+                      required:
+                      - pass
+                      additionalProperties: false
+                call-env:
+                  type: object
+                  additionalProperties:
+                    anyOf:
+                    - type: string
+                    - type: object
+                      properties:
+                        pass:
+                          type: string
+                          minLength: 1
+                      required:
+                      - pass
+                      additionalProperties: false
+                inputs-from:
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/-]*$
+                wait?:
+                  type: boolean
+                no-deps?:
+                  type: boolean
+                ttl-minutes:
+                  type: integer
+                  minimum: 1
+                idle-action:
                   type: string
                   enum:
-                  - nrepl
-                  - published
-                  - cpu
-                uniqueItems: true
-              description:
-                type: string
-            required:
-            - id
-            - dir
+                  - stop
+                  - down
+                  - none
+                activity:
+                  type: array
+                  items:
+                    type: string
+                    enum:
+                    - nrepl
+                    - published
+                    - cpu
+                  uniqueItems: true
+                description:
+                  type: string
+              required:
+              - id
+              - dir
+            - {}
         tick-seconds:
           type: integer
           minimum: 5
@@ -3830,8 +3906,9 @@ components:
             suite''s :suite/skip-fails?, else false'
         project:
           type: string
-          description: '[touch] with no target: only the sections of this project; [nrepl] only this project''s
-            routes; [flaky] only runs against this project'
+          description: '[targets] scope the listing to these configured projects (A,B; default every one: a scoped
+            call never reads a project it was not asked about); [touch] with no target: only the sections of this
+            project; [nrepl] only this project''s routes; [flaky] only runs against this project'
         suite:
           type: string
           description: '[flaky] only cases of this suite'
@@ -5386,9 +5463,15 @@ components:
       x-source: generated
     Req_targets:
       type: object
-      additionalProperties: true
-      description: takes no params
+      properties:
+        project:
+          type: string
+          description: '[targets] scope the listing to these configured projects (A,B; default every one: a scoped
+            call never reads a project it was not asked about); [touch] with no target: only the sections of this
+            project; [nrepl] only this project''s routes; [flaky] only runs against this project'
+      additionalProperties: false
       x-source: generated
+      x-params-from: hive-compose.addon/command-params (the API refuses any other key)
     Req_programs:
       type: object
       additionalProperties: true
@@ -5567,8 +5650,9 @@ components:
           description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
         project:
           type: string
-          description: '[touch] with no target: only the sections of this project; [nrepl] only this project''s
-            routes; [flaky] only runs against this project'
+          description: '[targets] scope the listing to these configured projects (A,B; default every one: a scoped
+            call never reads a project it was not asked about); [touch] with no target: only the sections of this
+            project; [nrepl] only this project''s routes; [flaky] only runs against this project'
         target:
           type: string
           description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
@@ -5689,8 +5773,9 @@ components:
           description: '[nrepl] a file or directory: answers the shared nREPL that drives it'
         project:
           type: string
-          description: '[touch] with no target: only the sections of this project; [nrepl] only this project''s
-            routes; [flaky] only runs against this project'
+          description: '[targets] scope the listing to these configured projects (A,B; default every one: a scoped
+            call never reads a project it was not asked about); [touch] with no target: only the sections of this
+            project; [nrepl] only this project''s routes; [flaky] only runs against this project'
       additionalProperties: false
       x-source: generated
       x-params-from: hive-compose.addon/command-params (the API refuses any other key)
@@ -5717,8 +5802,9 @@ components:
           description: '[flaky] how many ranked cases (default 20)'
         project:
           type: string
-          description: '[touch] with no target: only the sections of this project; [nrepl] only this project''s
-            routes; [flaky] only runs against this project'
+          description: '[targets] scope the listing to these configured projects (A,B; default every one: a scoped
+            call never reads a project it was not asked about); [touch] with no target: only the sections of this
+            project; [nrepl] only this project''s routes; [flaky] only runs against this project'
         suite:
           type: string
           description: '[flaky] only cases of this suite'
