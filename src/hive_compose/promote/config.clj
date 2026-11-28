@@ -529,8 +529,6 @@
 
 (m/=> bring-up-problems [:=> [:cat :map [:maybe :map] [:sequential :any] Exists] [:vector :map]])
 
-(m/=> bring-up-problems [:=> [:cat :map [:maybe :map] [:sequential :any] Exists] [:vector :map]])
-
 (m/=> plan-problems [:=> [:cat :map :any Exists] [:vector :map]])
 
 (defn- problem-line
