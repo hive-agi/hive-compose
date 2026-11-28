@@ -632,7 +632,7 @@
     (try
       (if (and (not dry-run?) (not (satisfies? port/ISuiteRunner (:suite-runner ctx))))
         (r/err :compose/no-suite-runner {:hint "the context has no ISuiteRunner (:suite-runner)"})
-        (r/let-ok [{:keys [run reuse? stack cells extra specs plan] ctx' :ctx} (plan-matrix ctx opts)]
+        (r/let-ok [{:keys [run reuse? stack cells extra specs plan resolution] ctx' :ctx} (plan-matrix ctx opts)]
           (let [stack-id (:stack/id stack)
                 ;; this matrix's own claim id, test:<run>:<nonce>
                 agent (claim-agent run ((or (:claim-nonce ctx) #(hex 4))))
@@ -645,9 +645,9 @@
             (cond
               dry-run?
               (r/map-ok (stacks/plan ctx' {:stack stack-id :run run :extra extra})
-                        (fn [p] (let [problems (config/project-problems
-                                                (:settings ctx) (distinct (map :project cells))
-                                                (:exists? ctx))]
+                        (fn [p] (let [problems (config/bring-up-problems
+                                                (:settings ctx) resolution
+                                                (map :project cells) (:exists? ctx))]
                                   (cond-> {:run run :stack stack-id :dry-run? true :reused? reuse? :cells cells
                                            :plan (:diff p) :text (:text p)
                                            :runners (mapv shown-spec specs)}

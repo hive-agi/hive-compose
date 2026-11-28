@@ -498,6 +498,39 @@
   [settings stack-id exists?]
   (project-problems settings (stack-projects settings stack-id) exists?))
 
+(defn resolution-projects
+  "Sorted ids of the configured projects the bring-up a `resolution` settled
+   actually reads: the project behind every instance (shared or private) and
+   every consumer binding that names one. A `suite:` section is not a project
+   and a name nobody configures is skipped, so a caller preflights what will
+   really run, never a guess at it. Empty when `res` carries no resolution."
+  [settings res]
+  (let [projects (:compose/projects settings)]
+    (vec (sort (filter #(contains? projects %)
+                       (distinct (concat (map :instance/provider (vals (:resolution/instances res)))
+                                         (keys (:resolution/bindings res)))))))))
+
+(m/=> resolution-projects [:=> [:cat :map [:maybe :map]] [:vector :string]])
+
+(defn bring-up-problems
+  "Preflight problems of every project a settled bring-up `res` reads — the
+   one source a `test` dry run answers with, so a narrow matrix over a wide
+   bring-up cannot report an unmet input as runnable while `plan` names it.
+
+   `res` is a Resolution (a plain map, as `resolve-plan` answers it). `ids`
+   is what the caller already knew it would run; it is used only when the
+   resolution names no configured project, so a preflight never shows LESS
+   than the caller knew. A resolution that settled is never widened past the
+   projects it needs, so a narrow matrix cannot be failed by a neighbour it
+   does not bring up."
+  [settings res ids exists?]
+  (let [wanted (when (map? res) (resolution-projects settings res))]
+    (project-problems settings (if (seq wanted) wanted (vec (distinct ids))) exists?)))
+
+(m/=> bring-up-problems [:=> [:cat :map [:maybe :map] [:sequential :any] Exists] [:vector :map]])
+
+(m/=> bring-up-problems [:=> [:cat :map [:maybe :map] [:sequential :any] Exists] [:vector :map]])
+
 (m/=> plan-problems [:=> [:cat :map :any Exists] [:vector :map]])
 
 (defn- problem-line

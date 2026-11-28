@@ -236,3 +236,87 @@
         "and where that is declared")
     (is (= {:ok {:text "plan"}} (config/mark-plan {:ok {:text "plan"}} (:settings (ctx)) "unknown" (:exists? (ctx))))
         "an unknown stack: the plan unchanged")))
+
+;; ---------------------------------------------------------------------------
+;; the dry run preflights what the bring-up READS, not only the matrix cells
+
+(def ^:private suited
+  "`settings` with the one suite every dry run below asks for (the fixture's
+   settings carry projects only)."
+  (assoc settings :compose/suites
+         {"unit" {:suite/id "unit" :suite/dir "/w/dc-inventory"
+                   :suite/projects ["dc-inventory"]
+                   :suite/runner :command :suite/command ["bb" "test"]}}))
+
+(def ^:private cross-project
+  "The same two projects, but the bring-up is genuinely two projects wide
+   while the matrix over it is ONE: dc-inventory needs a `postgres` that only
+   fun-flores provides, so a matrix of dc-inventory alone still brings
+   fun-flores' checkout into the run."
+  (-> suited
+      (assoc-in [:compose/projects "dc-inventory" :project/needs]
+                {"postgres" {:version "*"}})
+      (assoc-in [:compose/projects "fun-flores" :project/provides]
+                {"postgres" {:service "flores-web"}})))
+
+(defn- wide-ctx [] (assoc (ctx) :settings cross-project))
+
+(deftest a-dry-run-preflights-the-projects-the-bring-up-reads
+  (let [c (wide-ctx)
+        dry (suites/test! c {:suites "unit" :projects "dc-inventory" :dry-run? true
+                             :run "fl02widepreflight"})]
+    (testing "the matrix selection is preserved: one cell, one project"
+      (is (r/ok? dry))
+      (is (= [{:suite/id "unit" :project "dc-inventory"}] (:cells (:ok dry)))))
+    (testing "the bring-up reads fun-flores as well, so its dead checkout and
+              the generated path behind it block the run — the same problems
+              `plan` names, not an apparently runnable cell"
+      (is (= [{:reason :compose/generated-missing :project "dc-inventory"
+               :path "/w/dc-inventory/.recortes/cache"
+               :generator "bb recortes:cache" :manifest "/w/dc-inventory/bb.edn"}
+              {:reason :compose/project-missing :project "fun-flores"
+               :missing :dir :paths ["/w/fun-flores"]}
+              {:reason :compose/generated-missing :project "fun-flores"
+               :path "/w/fun-flores/.recortes" :generator "bb recortes:all"
+               :manifest "/w/fun-flores/bb.edn"}]
+             (:problems (:ok dry)))
+          "both projects the bring-up reads, in stack-projects order")
+      (is (false? (:runnable? (:ok dry)))))
+    (testing "nothing was started and nothing created: the dry run is still dry"
+      (is (not (contains? present "/w/fun-flores")))
+      (is (empty? (:stacks @(:state c))) "no run was recorded"))))
+
+(deftest a-dry-run-does-not-widen-past-its-bring-up
+  (testing "a broken project the bring-up does not read cannot fail a narrow matrix"
+    (let [dry (suites/test! (assoc (ctx) :settings suited)
+                            {:suites "unit" :projects "dc-inventory" :dry-run? true
+                             :run "fl02narrowpreflight"})]
+      (is (r/ok? dry))
+      (is (= #{"dc-inventory"} (set (map :project (:problems (:ok dry)))))
+          "fun-flores is not needed, so its dead checkout is not read; only
+           dc-inventory's own unmet input is reported")
+      (is (false? (:runnable? (:ok dry)))))))
+
+(deftest the-required-set-comes-from-the-settled-resolution
+  (let [c (ctx)
+        res {:resolution/instances {"fun-flores/postgres" {:instance/provider "fun-flores"}
+                                    "dc-inventory/redis" {:instance/provider "dc-inventory"}}
+             :resolution/bindings {"dc-inventory" {} "suite:unit" {}}}]
+    (testing "only configured projects, and a suite section is not one"
+      (is (= ["dc-inventory" "fun-flores"] (config/resolution-projects (:settings c) res))))
+    (testing "the bring-up wins over the quoted cells: fun-flores is read
+              because an instance sits there, though the matrix names only
+              dc-inventory"
+      (is (= #{"dc-inventory" "fun-flores"}
+             (set (map :project (config/bring-up-problems (:settings c) res
+                                                          ["dc-inventory"] (:exists? c)))))))
+    (testing "with no resolution the caller's own ids are honoured, never fewer"
+      (is (= [{:reason :compose/generated-missing :project "dc-inventory"
+               :path "/w/dc-inventory/.recortes/cache"
+               :generator "bb recortes:cache" :manifest "/w/dc-inventory/bb.edn"}]
+             (config/bring-up-problems (:settings c) nil ["dc-inventory"] (:exists? c)))
+          "dc-inventory's own unmet input, and nothing about the neighbour")
+      (is (contains? (set (map :project (config/bring-up-problems
+                                          (:settings c) nil ["dc-inventory" "fun-flores"] (:exists? c))))
+                     "fun-flores")
+          "naming both reads both"))))
