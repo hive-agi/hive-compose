@@ -45,7 +45,8 @@
 
    No IO: the pipeline gathers probes, logs and traces; this namespace folds
    them into facts."
-  (:require [clojure.string :as str]
+  (:require [clojure.data.json :as json]
+            [clojure.string :as str]
             [hive-compose.promote.ownership :as ownership]
             [hive-compose.promote.stack-run :as stack-run]
             [hive-compose.promote.why :as why]
@@ -375,73 +376,91 @@
                                         (matches-anchor? identity (span-correlation %)))
                                   own))))))))))
 
-(defn- log-identity
-  "The identity ONE log line OBSERVED: its `hive.operation=`,
-   `hive.artifact.revision=` and `hive.request.id=` fields when the service
-   wrote them as `key=value`. Read from that single line, so fields from two
-   different requests are never merged into one tuple."
-  [line]
-  (into {} (keep (fn [[field k]]
-                   (when-let [m (re-find (re-pattern (str (java.util.regex.Pattern/quote field) "=([^\\s]+)"))
-                                         (str line))]
-                     [k (observed-value (second m))])))
-        {"hive.operation" :operation
-         "hive.artifact.revision" :revision
-         "hive.request.id" :request}))
+(def ^:private run-fields #{"hive.run.id" "run.id" "run"})
+(def ^:private case-fields #{"test.id" "case.id" "case"})
+(def ^:private identity-fields
+  {"hive.operation" :operation
+   "hive.artifact.revision" :revision
+   "hive.request.id" :request})
 
-(defn- names-run?
-  "True when log line `line` names run `run` as a marker: `hive.run.id=<run>`, or
-   a `run=<run>` field. A bare substring hit does not count, so a case id that
-   happens to appear somewhere else in the line never scopes a line to a run."
-  [line run]
-  (let [run (str run)]
-    (boolean
-     (or (re-find (re-pattern (str "(?:^|[\\s,])(?:hive\\.)?run\\.id=" (java.util.regex.Pattern/quote run) "(?:[\\s,]|$)"))
-                  (str line))
-         (re-find (re-pattern (str "(?:^|[\\s,])run=" (java.util.regex.Pattern/quote run) "(?:[\\s,]|$)"))
-                  (str line))))))
+(def ^:private log-tokens #"(?:[^\s,\"]+|\"(?:\\.|[^\"\\])*\")+|\"")
+
+(defn- log-value [raw]
+  (cond
+    (re-matches #"\"(?:\\.|[^\"\\])*\"" raw)
+    (try (json/read-str raw) (catch Exception _ nil))
+
+    (str/includes? raw "\"") nil
+    :else raw))
+
+(defn- log-token [token]
+  (let [[field raw] (str/split token #"=" 2)]
+    (if (and raw (not (str/starts-with? token "\"")))
+      {:field field :value (log-value raw)}
+      {:value (log-value token)})))
+
+(defn- agreed-log-value [tokens]
+  (let [values (set (map :value tokens))
+        value (first values)]
+    (when (and (= 1 (count values)) (not (str/blank? value))) value)))
+
+(defn- legacy-case [tokens]
+  (let [run-marker? #(contains? run-fields (:field %))
+        tail (drop-while (complement run-marker?) tokens)
+        candidate (first (drop-while run-marker? tail))]
+    (when-not (:field candidate) (:value candidate))))
+
+(defn- log-line [line]
+  (let [raw (re-seq log-tokens line)]
+    (when-not (some #{"\""} raw)
+      (let [tokens (mapv log-token raw)
+            runs (filter #(contains? run-fields (:field %)) tokens)
+            cases (filter #(contains? case-fields (:field %)) tokens)
+            run (agreed-log-value runs)
+            test-id (if (seq cases) (agreed-log-value cases) (legacy-case tokens))
+            by-field (group-by :field tokens)]
+        (when (and run (not (str/blank? test-id)))
+          {:run run :test-id test-id :text line
+           :identity (into {}
+                           (keep (fn [[field key]]
+                                   (when-let [entries (get by-field field)]
+                                     [key (some-> (agreed-log-value entries)
+                                                  observed-value)])))
+                           identity-fields)})))))
 
 (defn log-joins
-  "[join] of `logs` ({service text}) for `test-ids`, lines kept only inside
-   `window` (widened by `slack-ms`) when one is given, so a log join covers
-   the case's own time.
-
-   Every kept line must name run `run` as a marker ON ITS OWN LINE
-   (`hive.run.id=<run>` or `run=<run>`) and carry the case on that same line.
-   Same case text in the same window is not enough, so two runs writing the
-   same case word into one collection source cannot lend each other's lines,
-   and a run with no marker of its own yields no log join at all rather than a
-   stamped one. `:join/run` is that marker, read off the line -- never the
-   `run` the caller passed.
-
-   Identity comes from ONE anchor line per row (the first kept line), so
-   operation, revision and request are never assembled from different
-   requests. Lines that disagree are not merged: the row keeps the anchor's
-   tuple and reports `:join/attributed?` honestly -- false when the anchor
-   named no operation or revision at all."
+  "Join log lines by their exact run and case. A case is a test.id, case.id or
+   case field, or a bare token immediately after a run field in legacy logs.
+   Quoted values use JSON string escapes. Conflicting scope fields disqualify
+   a line. The first selected line supplies the operation, revision and any
+   request. Conflicting identity fields leave that line unattributed."
   [logs {:keys [run test-ids window slack-ms max-lines]
          :or {max-lines 20}}]
-  (let [wanted (set (map str test-ids))]
+  (let [wanted (sort (set (map str test-ids)))]
     (vec (for [[svc text] (sort-by key logs)
-               :let [text (if window
-                            (str/join "\n" (why/log-window text window (or slack-ms why/default-slack-ms)))
-                            (str text))
-                     marker (when run
-                              (filterv #(names-run? % run) (str/split-lines text)))]
-               :when (seq marker)
-               test-id (sort wanted)
-               :let [lines (filterv #(str/includes? % test-id) marker)]
-               :when (seq lines)
-               :let [ident (log-identity (first lines))]]
+               :let [lines (if window
+                             (why/log-window text window (or slack-ms why/default-slack-ms))
+                             (str/split-lines (str text)))
+                     by-case (when run
+                               (->> lines (keep log-line)
+                                    (filter #(= (str run) (:run %)))
+                                    (group-by :test-id)))]
+               test-id wanted
+               :let [matched (get by-case test-id)
+                     anchor (first matched)
+                     ident (:identity anchor)]
+               :when anchor]
            (cond-> {:join/source :log
-                    :join/run (str run)
-                    :join/test-id test-id
+                    :join/run (:run anchor)
+                    :join/test-id (:test-id anchor)
                     :join/service svc
                     :join/operation (:operation ident)
                     :join/revision (:revision ident)
-                    :join/attributed? (boolean (and (:operation ident) (:revision ident)))
-                    :join/lines (count lines)
-                    :join/excerpt (vec (take max-lines lines))}
+                    :join/attributed? (and (some? (:operation ident))
+                                           (some? (:revision ident))
+                                           (not-any? nil? (vals ident)))
+                    :join/lines (count matched)
+                    :join/excerpt (mapv :text (take max-lines matched))}
              (:request ident) (assoc :join/request (:request ident)))))))
 
 ;; ---------------------------------------------------------------- readbacks

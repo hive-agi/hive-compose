@@ -113,6 +113,48 @@
     (testing "and the trace join, which is ours, is the only evidence"
       (is (= 1 (count (:evidence (translate o))))))))
 
+(deftest log-checks-bind-to-exact-run-case-and-field-tokens
+  (let [base "hive.operation=op/create hive.artifact.revision=7"
+        rows [["legacy case token" :passed (str "hive.run.id=run1 case-a " base)]
+              ["explicit case field" :passed (str "test.id=case-a run.id=run1 " base)]
+              ["prefixed bare case" :incomplete (str "hive.run.id=run1 case-a-shadow " base)]
+              ["prefixed explicit case" :incomplete (str "test.id=case-a-shadow hive.run.id=run1 " base)]
+              ["unrelated field" :incomplete (str "hive.run.id=run1 label=case-a " base)]
+              ["explicit neighboring case with a mention" :incomplete
+               (str "hive.run.id=run1 test.id=other mentioned case-a " base)]
+              ["case and run mentioned only inside a quoted message" :incomplete
+               (str "msg=\"mentioned hive.run.id=run1 test.id=case-a " base " \"")]
+              ["duplicate conflicting case markers" :incomplete
+               (str "hive.run.id=run1 test.id=case-a test.id=other " base)]
+              ["duplicate conflicting run markers" :incomplete
+               (str "run=other hive.run.id=run1 test.id=case-a " base)]
+              ["a different key containing the expected key" :incomplete
+               "hive.run.id=run1 case-a old.hive.operation=op/create hive.artifact.revision=7"]
+              ["duplicate conflicting operation fields" :incomplete
+               (str "hive.run.id=run1 case-a " base " hive.operation=op/other")]
+              ["unterminated quoted message" :incomplete
+               (str "msg=\"mentioned hive.run.id=run1 test.id=case-a " base)]
+              ["adjacent case token at the end" :passed
+               (str "hive.run.id=run1,case-a, " base)]]]
+    (doseq [[label expected line] rows]
+      (testing label
+        (let [o (observe [] {"sisf-web" (str "2026-11-28T18:31:00.000Z " line)})
+              translated (translate o)]
+          (is (= expected (:report/status (diagnose! o))))
+          (is (= (if (= :passed expected) 1 0) (count (:evidence translated)))))))))
+
+(deftest log-case-can-be-an-exact-quoted-identifier
+  (let [id "checkout \"pays\""
+        scope {:run run :test-ids [id]}
+        [row] (fx/log-joins {"svc" (str "run=run1 test.id=\"checkout \\\"pays\\\"\" "
+                                        "hive.operation=op/create hive.artifact.revision=7")}
+                            scope)]
+    (is (= id (:join/test-id row)))
+    (is (true? (:join/attributed? row)))
+    (is (= [] (fx/log-joins {"svc" (str "run=run1 test.id=\"checkout \\\"pays\\\" eventually\" "
+                                        "hive.operation=op/create hive.artifact.revision=7")}
+                            scope)))))
+
 (deftest a-wrong-operation-trace-does-not-satisfy-the-check
   (let [wrong (trace-of "dddd0000000000000000000000000004"
                         {"hive.run.id" run "test.id" "case-a"
