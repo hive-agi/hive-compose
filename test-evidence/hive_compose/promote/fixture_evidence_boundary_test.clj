@@ -191,11 +191,69 @@
     (let [norm (ev/read-run (translate (observe [ready-trace] ready-logs)))]
       (is (some #(= :ready (:sensor/status %)) (:sensors norm))))))
 
-(deftest the-case-to-check-map-is-explicit-and-never-inferred
+(deftest an-unmapped-join-is-an-overview-record-never-evidence
   (let [o (observe [ready-trace] ready-logs)]
-    (testing "with no configuration the case id is carried as-is, never equated to a check"
-      (let [obs (first (:evidence (fx/->evidence-run o run)))]
-        (is (= "case-a" (:evidence/check-id obs)))))
-    (testing "and an unmapped case keeps its own id even when a map is supplied"
-      (let [obs (first (:evidence (fx/->evidence-run o run {:case->check {"other" :c/x}})))]
-        (is (= "case-a" (:evidence/check-id obs)))))))
+    (testing "with no configuration NOTHING is emitted as evidence"
+      (let [t (fx/->evidence-run o run)]
+        (is (empty? (:evidence t)))
+        (is (= 2 (count (:unmapped t)))
+            "BOTH the trace join and the log join survive as overview records")
+        (is (= #{"case-a"} (set (map :join/test-id (:unmapped t)))))
+        (is (= #{:trace :log} (set (map :join/source (:unmapped t)))))))
+    (testing "and no record anywhere carries a :evidence/check-id"
+      (let [t (fx/->evidence-run o run)]
+        (is (not-any? #(contains? % :evidence/check-id) (:evidence t)))))
+    (testing "a map that does not cover the case leaves it unmapped too"
+      (let [t (fx/->evidence-run o run {:case->check {"other" :c/x}})]
+        (is (empty? (:evidence t)))
+        (is (= 2 (count (:unmapped t))))))))
+
+(deftest a-case-id-equal-to-a-check-id-is-not-accepted-by-accident
+  ;; The whole point of the rule. Here the case id IS a plausible check id and
+  ;; it IS the check the plan expects. With no explicit binding the old
+  ;; fallback `(get m k k)` would have emitted it and the check would pass by
+  ;; collision. It must not.
+  (let [o (fx/observation plan {:health healthy :probes ok-sensors
+                                :traces [ready-trace] :logs {}
+                                :run run :test-ids ["case-a"]
+                                :operation :op/create :now 1})
+        colliding-check {:check/id "case-a"
+                         :check/case :case/a
+                         :check/operation :op/create
+                         :check/revision 7
+                         :check/layer :render
+                         :check/want :present}
+        no-binding (fx/->evidence-run o run)
+        r-unbound (ev/diagnose run [colliding-check] no-binding)
+        r-bound   (ev/diagnose run [colliding-check]
+                               (fx/->evidence-run o run {:case->check {"case-a" "case-a"}}))]
+    (testing "unbound, the colliding id is not emitted as evidence"
+      (is (empty? (:evidence no-binding)))
+      (is (= 1 (count (:unmapped no-binding)))))
+    (testing "so the check is NOT satisfied by the id collision"
+      (is (= :incomplete (:report/status r-unbound)) (pr-str r-unbound))
+      (is (not (:report/pass? r-unbound)))
+      (is (= ["case-a"] (vec (:report/incomplete r-unbound)))))
+    (testing "but an EXPLICIT binding of that same pair does pass"
+      (is (= :passed (:report/status r-bound)) (pr-str r-bound)))))
+
+(deftest readbacks-need-no-mapping-and-are-passed-through
+  (let [o (fx/observation plan {:health healthy :probes ok-sensors
+                                :traces [] :logs {}
+                                :run run :test-ids ["case-a"]
+                                :readback-rows [{:id :c/rendered
+                                                 :expected {:id 7} :observed {:id 7}
+                                                 :observed-identity {:operation :op/create
+                                                                     :revision 7}
+                                                 :sensor (r/ok {:status 200})}]
+                                :now 1})
+        t (fx/->evidence-run o run)]      ; no :case->check at all
+    (testing "a readback carries its own actual :readback/id, so it needs none"
+      (is (= 1 (count (:evidence t))))
+      (is (= :c/rendered (:evidence/check-id (first (:evidence t))))))
+    (testing "and it keeps its observer-read identity"
+      (let [x (first (:evidence t))]
+        (is (= :op/create (:evidence/operation x)))
+        (is (= 7 (:evidence/revision x)))))
+    (testing "while no join was emitted for the same run"
+      (is (empty? (:unmapped t))))))

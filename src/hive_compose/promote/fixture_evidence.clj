@@ -477,8 +477,12 @@
                     :readback/expected expected
                     :readback/observed observed
                     :readback/sensor-status (:sensor/status s)}
-                   (select-keys ident (filter #(some? (get ident %))
-                                              [:operation :revision :request])))
+                   ;; NAMESPACED on the row: a bare :operation/:revision would
+                   ;; collide with the portable :evidence/* spellings and be
+                   ;; invisible to every reader that looks for the row's own.
+                   (reduce-kv (fn [m k v]
+                                (if (some? v) (assoc m (keyword "readback" (name k)) v) m))
+                              {} ident))
       (= :available (:sensor/status s))
       (assoc :readback/agree? (= expected observed))
 
@@ -542,43 +546,66 @@
 
    This is the integration boundary, kept on the PRODUCER side so the receiver
    stays untouched: the compose adapter owns its own vocabulary and does the
-   translation itself, which is the established adapter style.
+   translation itself, which is the established adapter style. A caller that
+   feeds raw `read-run` directly bypasses every rule below, so Callers of raw
+   read-run MUST use this translator for Compose evidence.
 
    Three things `read-run` cannot do are done here, deliberately:
 
    - `:fixture/run` is stamped, because an Observation names its fixture but
      not the run id the checks are judged against.
    - the CASE id a join carries is mapped to the CHECK id the receiver matches
-     on, through `:case->check` (the narrow explicit key translation this
-     boundary exists for). `read-run` copies `:join/test-id` straight onto
-     `:evidence/check-id`; without this map a join names a case and no check
-     ever finds it. An unmapped case keeps its own id, so nothing is invented.
+     on, through `:case->check`, and ONLY through it. `read-run` copies
+     `:join/test-id` straight onto `:evidence/check-id`, which would let a case
+     id that happens to equal a check id satisfy a check BY ACCIDENT. So a join
+     with no explicit binding is never emitted as evidence at all: it is
+     carried under `:unmapped`, an overview record that names its case and
+     witnesses nothing. A case id is never assumed to be a check id.
    - every join and readback is filtered through its `attributed?` / `agree?`
      flag. `read-run` maps join identity but not that flag, so an unattributed
      trace would otherwise witness a check. Unattributed joins are NOT dropped
-     silently: they are listed under `:unattributed` for a report that still
-     wants the overview.
+     silently: they are listed under `:unattributed` for the overview.
+
+   Readbacks are independent: each carries its own actual `:readback/id`, which
+   IS a check id by construction, so they need no mapping and are passed
+   through unchanged.
 
    Sensors and readiness pass through unchanged: `read-run` already folds the
    producer's three-valued vocabulary (`:available` `:unavailable`
    `:dependency-failed`) onto the portable one."
   ([observation run] (->evidence-run observation run {}))
   ([observation run {:keys [case->check]}]
-   (let [check-of #(get case->check % %)
+   (let [case->check (or case->check {})
          joins (:fixture/joins observation)
-         obs   (->> joins
-                    (keep #(join->observation % run))
-                    (map #(update % :evidence/check-id check-of)))
-         reads (->> (:fixture/readbacks observation)
-                    (keep #(readback->observation % run)))
+         ;; A join becomes evidence only when the caller EXPLICITLY bound its
+         ;; case to a check. No fallback: `(get m k k)` here would emit an
+         ;; unmapped case id as a check id, and a case/check id collision would
+         ;; then satisfy a check nobody mapped.
+         bound (fn [j] (when (true? (:join/attributed? j))
+                         (when-let [check (get case->check (:join/test-id j))]
+                           (some-> (join->observation j run)
+                                   (assoc :evidence/check-id check)))))
+         obs   (vec (keep bound joins))
+         unmapped (vec (for [j joins
+                             :when (and (true? (:join/attributed? j))
+                                        (not (contains? case->check (:join/test-id j))))]
+                         (select-keys j [:join/source :join/run :join/test-id
+                                         :join/trace-id :join/service
+                                         :join/operation :join/revision
+                                         :join/request :join/lines :join/spans
+                                         :join/errors])))
+         reads (vec (keep #(readback->observation % run) (:fixture/readbacks observation)))
          all   (vec (concat obs reads))]
      {:fixture/run run
       :fixture/sensors (or (:fixture/sensors observation) {})
       :fixture/readiness (:fixture/readiness observation)
+      ;; The id names the FULL run identity plus a position, so two runs'
+      ;; evidence never reads alike.
       :evidence (vec (map-indexed
-                      (fn [i ev] (assoc ev :evidence/id (str (name run) "-" i)))
+                      (fn [i ev] (assoc ev :evidence/id (str run "-" i)))
                       all))
-      :unattributed (vec (remove #(true? (:join/attributed? %)) joins))})))
+      :unattributed (vec (remove #(true? (:join/attributed? %)) joins))
+      :unmapped unmapped})))
 
 ;; ---------------------------------------------------------------- refusal
 
