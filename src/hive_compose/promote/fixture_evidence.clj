@@ -261,7 +261,7 @@
    This is the whole of the anti-synthesis rule: identity is only ever read
    per span, so a tuple cannot be assembled from two requests or two runs."
   [span]
-  (let [a (:span/attrs span)
+  (let [a (get span :span/own-attrs (:span/attrs span))
         raw #(some-> (get a %) str)]
     {:run (raw "hive.run.id")
      :test-id (raw "test.id")
@@ -288,23 +288,31 @@
            [:revision :revision]
            [:request :request]]))
 
+(def ^:private anchor-keys [:operation :revision :request])
+
+(defn- matches-anchor? [identity anchor]
+  (every? (fn [[k value]] (= value (get anchor k))) identity))
+
 (defn identity-basis
   "The observed identity of a group of anchors, and whether it is a usable
    check witness.
 
-   :attributed? is true only when ONE coherent tuple was observed: an
-   operation, a revision, and no field the anchors disagree on. A row that
+   :attributed? requires one anchor with the operation, revision and any
+   request present in the joined identity. Conflicting fields disqualify
+   the join. A row that
    cannot be attributed is still returned -- it is the trace overview, which
    says what happened without claiming to witness a check. That distinction is
    the whole point: an unattributed trace must never satisfy a check."
   [anchors]
   (let [ident (group-identity anchors)
-        conflict (:identity/conflict ident)]
-    (cond-> (select-keys ident [:operation :revision :request])
+        conflict (:identity/conflict ident)
+        identity (select-keys ident anchor-keys)]
+    (cond-> identity
       conflict (assoc :identity/conflict conflict)
-      :always (assoc :attributed? (and (nil? conflict)
-                                       (some? (:operation ident))
-                                       (some? (:revision ident)))))))
+      :always (assoc :attributed? (boolean (and (nil? conflict)
+                                                (some? (:operation identity))
+                                                (some? (:revision identity))
+                                                (some #(matches-anchor? identity %) anchors)))))))
 
 (defn- spans-for
   "The spans of `trace` that are SELF-CONSISTENTLY attributed to run `run` and
@@ -358,9 +366,14 @@
              row (if (some? (:request ident))
                    (assoc row :join/request (:request ident))
                    row)]
-         (if (some? (:identity/conflict ident))
-           (assoc row :join/conflict (:identity/conflict ident))
-           row))))))
+         (cond-> row
+          (:identity/conflict ident) (assoc :join/conflict (:identity/conflict ident))
+          (:attributed? ident)
+          (assoc :join/witness-errors
+                 (let [identity (select-keys ident anchor-keys)]
+                   (count (filter #(and (= :error (:span/status %))
+                                        (matches-anchor? identity (span-correlation %)))
+                                  own))))))))))
 
 (defn- log-identity
   "The identity ONE log line OBSERVED: its `hive.operation=`,
@@ -517,7 +530,8 @@
              :evidence/operation (:join/operation join)
              :evidence/revision (:join/revision join)
              :evidence/source :harness
-             :evidence/observed (if (pos? (or (:join/errors join) 0)) :error :ok)
+             :evidence/observed (if (pos? (or (get join :join/witness-errors (:join/errors join)) 0))
+                                  :error :ok)
              :evidence/reported-by :fixture/join
              :evidence/trace-id (:join/trace-id join)
              :evidence/service (:join/service join)

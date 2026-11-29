@@ -232,6 +232,7 @@
   [resource-attrs s]
   (let [start (->long (get s "startTimeUnixNano"))
         end (->long (get s "endTimeUnixNano"))
+        attrs (attributes (get s "attributes"))
         st (let [st (get s "status")] (if (map? st) st {}))
         msg (get st "message")]
     {:span/id (normalize-id (get s "spanId") 16)
@@ -243,7 +244,8 @@
      :span/duration-ms (if (and start end) (/ (double (- end start)) 1e6) 0.0)
      :span/status (status (get st "code"))
      :span/status-message (when (and (string? msg) (not (str/blank? msg))) msg)
-     :span/attrs (merge resource-attrs (attributes (get s "attributes")))}))
+     :span/own-attrs attrs
+     :span/attrs (merge resource-attrs attrs)}))
 
 (defn- resource-spans
   "The resourceSpans of a Tempo trace answer: v2 {trace {resourceSpans}},

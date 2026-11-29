@@ -157,6 +157,35 @@
     (is (empty? (:evidence translated)) "but not translated into a witness")
     (is (= :incomplete (:report/status r)) (pr-str r))))
 
+(deftest complementary-spans-cannot-supply-a-request-witness
+  (let [shared {"hive.run.id" run "test.id" "case-a" "hive.operation" "op/create"}
+        t {:trace/id "split"
+           :trace/spans [(span "01" (assoc shared "hive.artifact.revision" "7"))
+                         (span "02" (assoc shared "hive.request.id" "req/one"))]}
+        observation (observe [t] {})
+        row (first (:fixture/joins observation))
+        translated (translate observation)
+        report (ev/diagnose run [(assoc check-render :check/request :req/one)] translated)]
+    (is (= 2 (:join/spans row)))
+    (is (false? (:join/attributed? row)))
+    (is (= [row] (:unattributed translated)))
+    (is (empty? (:evidence translated)))
+    (is (= :incomplete (:report/status report)))))
+
+(deftest an-error-on-a-partial-span-cannot-fail-the-attributed-check
+  (let [attrs {"hive.run.id" run "test.id" "case-a" "hive.operation" "op/create"
+               "hive.artifact.revision" "7" "hive.request.id" "req/one"}
+        partial (-> attrs
+                    (dissoc "hive.request.id")
+                    (->> (span "02"))
+                    (assoc :span/status :error))
+        observation (observe [{:trace/id "partial-error"
+                               :trace/spans [(span "01" attrs) partial]}] {})
+        row (first (:fixture/joins observation))]
+    (is (true? (:join/attributed? row)))
+    (is (= 1 (:join/errors row)))
+    (is (= :passed (:report/status (diagnose! observation))))))
+
 (deftest an-unattributed-trace-is-an-overview-not-a-witness
   ;; A trace with no observed operation. Observed WITHOUT an operation filter,
   ;; so it is selected on run and case and surfaces as an overview row -- it is
