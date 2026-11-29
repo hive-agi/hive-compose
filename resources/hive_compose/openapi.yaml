@@ -4002,6 +4002,8 @@ components:
       - compose/faults-port-clash
       - compose/faults-unknown-proxy
       - compose/faults-unknown-toxic
+      - compose/fixture-plan-invalid
+      - compose/fixture-scope-held
       - compose/forbidden-origin
       - compose/held-by-another-section
       - compose/history-unreadable

@@ -53,6 +53,7 @@
    :compose/invalid-extra-envs 400
    :compose/invalid-wiring 400
    :compose/invalid-resolution 400
+   :compose/fixture-plan-invalid 400
    :compose/inconsistent-resolution 400
    :compose/unknown-consumer 400
    :compose/unknown-instance 400
@@ -129,6 +130,7 @@
    :compose/not-claimed 409
    :compose/orphans-hold-resources 409
    :compose/held-by-another-section 409
+   :compose/fixture-scope-held 409
    :compose/holders-disagree 409
    :compose/not-a-holder 400
    :compose/run-exists 409
