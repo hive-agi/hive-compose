@@ -253,6 +253,9 @@
               (re-matches slash-name s) (keyword (str/replace s #"^:" ""))
               :else s))))
 
+(defn- span-owned-attrs [span]
+  (get span :span/own-attrs (:span/attrs span)))
+
 (defn span-correlation
   "The SELF-CONTAINED observed tuple ONE span carries: its run, case and the
    identity of the operation it drove, every field read off that same span's
@@ -262,7 +265,7 @@
    This is the whole of the anti-synthesis rule: identity is only ever read
    per span, so a tuple cannot be assembled from two requests or two runs."
   [span]
-  (let [a (get span :span/own-attrs (:span/attrs span))
+  (let [a (span-owned-attrs span)
         raw #(some-> (get a %) str)]
     {:run (raw "hive.run.id")
      :test-id (raw "test.id")
@@ -355,6 +358,11 @@
                        own)]
            :when (seq own)]
        (let [ident (identity-basis (map span-correlation own))
+             identity (select-keys ident anchor-keys)
+             witnesses (when (:attributed? ident)
+                         (filter #(matches-anchor? identity (span-correlation %)) own))
+             tokens (set (map #(get (span-owned-attrs %) "hive.request.id") witnesses))
+             request-token (when (= 1 (count tokens)) (first tokens))
              row {:join/source :trace
                   :join/run (str run)
                   :join/test-id test-id
@@ -370,11 +378,8 @@
          (cond-> row
           (:identity/conflict ident) (assoc :join/conflict (:identity/conflict ident))
           (:attributed? ident)
-          (assoc :join/witness-errors
-                 (let [identity (select-keys ident anchor-keys)]
-                   (count (filter #(and (= :error (:span/status %))
-                                        (matches-anchor? identity (span-correlation %)))
-                                  own))))))))))
+          (assoc :join/witness-errors (count (filter #(= :error (:span/status %)) witnesses)))
+          (string? request-token) (assoc :join/request-token request-token)))))))
 
 (def ^:private run-fields #{"hive.run.id" "run.id" "run"})
 (def ^:private case-fields #{"test.id" "case.id" "case"})
@@ -421,6 +426,7 @@
             by-field (group-by :field tokens)]
         (when (and run (not (str/blank? test-id)))
           {:run run :test-id test-id :text line
+           :request-token (agreed-log-value (get by-field "hive.request.id"))
            :identity (into {}
                            (keep (fn [[field key]]
                                    (when-let [entries (get by-field field)]
@@ -461,7 +467,8 @@
                                            (not-any? nil? (vals ident)))
                     :join/lines (count matched)
                     :join/excerpt (mapv :text (take max-lines matched))}
-             (:request ident) (assoc :join/request (:request ident)))))))
+             (:request ident) (assoc :join/request (:request ident))
+             (:request-token anchor) (assoc :join/request-token (:request-token anchor)))))))
 
 ;; ---------------------------------------------------------------- readbacks
 

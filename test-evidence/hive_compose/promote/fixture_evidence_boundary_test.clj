@@ -155,6 +155,22 @@
                                         "hive.operation=op/create hive.artifact.revision=7")}
                             scope)))))
 
+(deftest trace-and-log-keep-the-observed-request-token
+  (doseq [[token normalized] [["0042" 42]
+                              ["req/observed" :req/observed]
+                              [":req/observed" :req/observed]]]
+    (let [attrs {"hive.run.id" run "test.id" "case-a"
+                 "hive.operation" "op/create" "hive.artifact.revision" "7"
+                 "hive.request.id" token}
+          logs {"sisf-web" (str "run=" run " test.id=case-a hive.operation=op/create"
+                                " hive.artifact.revision=7 hive.request.id=" token)}
+          o (observe [(trace-of "token-trace" attrs)] logs)
+          joins (:fixture/joins o)]
+      (is (= [:trace :log] (mapv :join/source joins)))
+      (is (= [token token] (mapv :join/request-token joins)))
+      (is (= [normalized normalized] (mapv :join/request joins)))
+      (is (= [normalized normalized] (mapv :evidence/request (:evidence (translate o))))))))
+
 (deftest a-wrong-operation-trace-does-not-satisfy-the-check
   (let [wrong (trace-of "dddd0000000000000000000000000004"
                         {"hive.run.id" run "test.id" "case-a"
