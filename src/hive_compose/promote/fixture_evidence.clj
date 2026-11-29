@@ -217,49 +217,238 @@
 
 (defn- attr [span k] (get (:span/attrs span) k))
 
+(def ^:private identity-attrs
+  "The span attributes that carry a check's identity, in the producer's own
+   vocabulary: the operation the run drove, the artifact revision it was
+   written against, and (optionally) the request id."
+  {"hive.operation" :operation
+   "hive.artifact.revision" :revision
+   "hive.request.id" :request})
+
+(def ^:private slash-name
+  "A name that reads as a qualified keyword once its leading colon is gone:
+   `flowers/create-item` or `:flowers/create-item`. An operation, request or
+   test id is written this way by instrumentation, and the evidence reader
+   compares it as a keyword."
+  #"^:?([A-Za-z][A-Za-z0-9_.-]*)/([A-Za-z][A-Za-z0-9_.-]*)$")
+
+(def ^:private integer-text #"^-?[0-9]+$")
+
+(defn observed-value
+  "`v` read off a span attribute or log field in the type the evidence reader
+   compares: integer text becomes a long (a revision must compare as a
+   NUMBER, not \"7\" vs 7), a slash-qualified name becomes a keyword (so an
+   operation compares against :check/operation), and anything else stays its
+   string."
+  [v]
+  (cond
+    (nil? v) nil
+    (integer? v) (long v)
+    (number? v) (long v)
+    (keyword? v) (let [n (name v)] (if (namespace v) v (keyword n)))
+    :else (let [s (str v)]
+            (cond
+              (re-matches integer-text s) (parse-long s)
+              (re-matches slash-name s) (keyword (str/replace s #"^:" ""))
+              :else s))))
+
+(defn span-correlation
+  "The SELF-CONTAINED observed tuple ONE span carries: its run, case and the
+   identity of the operation it drove, every field read off that same span's
+   attributes. A field the span does not carry is nil -- it is never borrowed
+   from a neighbouring span.
+
+   This is the whole of the anti-synthesis rule: identity is only ever read
+   per span, so a tuple cannot be assembled from two requests or two runs."
+  [span]
+  (let [a (:span/attrs span)
+        raw #(some-> (get a %) str)]
+    {:run (raw "hive.run.id")
+     :test-id (raw "test.id")
+     :operation (observed-value (get a "hive.operation"))
+     :revision (observed-value (get a "hive.artifact.revision"))
+     :request (observed-value (get a "hive.request.id"))}))
+
+(defn group-identity
+  "Collapse the identity fields of several anchors, FAILING CLOSED.
+
+   A field every anchor agrees on is the observed value. A field two anchors
+   disagree on is CONTRADICTORY: it is withheld and named under
+   :identity/conflict, because picking one would let the producer assert an
+   identity the evidence does not support. Missing is likewise not guessed."
+  [anchors]
+  (reduce (fn [acc [k f]]
+            (let [vals (set (keep f anchors))]
+              (cond
+                (empty? vals) acc
+                (= 1 (count vals)) (assoc acc k (first vals))
+                :else (update acc :identity/conflict (fnil conj #{}) k))))
+          {}
+          [[:operation :operation]
+           [:revision :revision]
+           [:request :request]]))
+
+(defn identity-basis
+  "The observed identity of a group of anchors, and whether it is a usable
+   check witness.
+
+   :attributed? is true only when ONE coherent tuple was observed: an
+   operation, a revision, and no field the anchors disagree on. A row that
+   cannot be attributed is still returned -- it is the trace overview, which
+   says what happened without claiming to witness a check. That distinction is
+   the whole point: an unattributed trace must never satisfy a check."
+  [anchors]
+  (let [ident (group-identity anchors)
+        conflict (:identity/conflict ident)]
+    (cond-> (select-keys ident [:operation :revision :request])
+      conflict (assoc :identity/conflict conflict)
+      :always (assoc :attributed? (and (nil? conflict)
+                                       (some? (:operation ident))
+                                       (some? (:revision ident)))))))
+
+(defn- spans-for
+  "The spans of `trace` that are SELF-CONSISTENTLY attributed to run `run` and
+   test `test-id`: the run, the case and the identity all come from one span.
+   A span belonging to another run, or to another case, is excluded here -- not
+   after the fact -- so a row's run can never come from one span and its
+   identity from another."
+  [trace run test-id]
+  (filterv (fn [s] (let [c (span-correlation s)]
+                     (and (= run (:run c)) (= test-id (:test-id c)))))
+           (:trace/spans trace)))
+
 (defn trace-joins
   "[join] of `traces` (promote.trace Trace values) for run `run` and
-   `test-ids`: one row per (trace, test id) whose spans carry BOTH
-   hive.run.id = run and test.id = that id. A trace recorded under another
-   run, or carrying another test's id, is excluded, so a join never lends
-   evidence across runs."
-  [traces {:keys [run test-ids]}]
-  (let [wanted (set test-ids)]
-    (vec (for [t traces
-               :let [spans (:trace/spans t)
-                     runs (set (keep #(attr % "hive.run.id") spans))]
-               :when (contains? runs run)
-               test-id (sort (distinct (keep #(attr % "test.id") spans)))
-               :when (contains? wanted test-id)]
-           {:join/source :trace
-            :join/run run
-            :join/test-id test-id
-            :join/trace-id (:trace/id t)
-            :join/spans (count spans)
-            :join/errors (count (filter #(= :error (:span/status %)) spans))}))))
+   `test-ids`: one row per (trace, test id) whose spans each carry, ON THE SAME
+   SPAN, hive.run.id = run, test.id = that id, and (with `:operation`) the
+   operation being proved.
+
+   Every identity field on a row is read off the spans that already passed
+   that selection -- never from a wider span set, and never from a caller's
+   expectation -- so a tuple can not be synthesized out of spans belonging to
+   different requests or runs.
+
+   `:operation` narrows the selection to spans carrying that operation, so an
+   operation identity is PROVEN by the spans that carry it. A row whose spans
+   then disagree on revision or request is not a witness: `:join/attributed?`
+   is false and the conflict is named under `:join/conflict`. Such a row is
+   still listed with its errors, so an overview of what happened survives; a
+   reader that needs a witness requires `:join/attributed?`."
+  [traces {:keys [run test-ids operation]}]
+  (let [wanted (set test-ids)
+        op (observed-value operation)]
+    (vec
+     (for [t traces
+           test-id (sort wanted)
+           :let [own (spans-for t run test-id)
+                 own (if operation
+                       (filterv #(= op (:operation (span-correlation %))) own)
+                       own)]
+           :when (seq own)]
+       (let [ident (identity-basis (map span-correlation own))
+             row {:join/source :trace
+                  :join/run (str run)
+                  :join/test-id test-id
+                  :join/trace-id (:trace/id t)
+                  :join/operation (:operation ident)
+                  :join/revision (:revision ident)
+                  :join/attributed? (boolean (:attributed? ident))
+                  :join/spans (count own)
+                  :join/errors (count (filter #(= :error (:span/status %)) own))}
+             row (if (some? (:request ident))
+                   (assoc row :join/request (:request ident))
+                   row)]
+         (if (some? (:identity/conflict ident))
+           (assoc row :join/conflict (:identity/conflict ident))
+           row))))))
+
+(defn- log-identity
+  "The identity ONE log line OBSERVED: its `hive.operation=`,
+   `hive.artifact.revision=` and `hive.request.id=` fields when the service
+   wrote them as `key=value`. Read from that single line, so fields from two
+   different requests are never merged into one tuple."
+  [line]
+  (into {} (keep (fn [[field k]]
+                   (when-let [m (re-find (re-pattern (str (java.util.regex.Pattern/quote field) "=([^\\s]+)"))
+                                         (str line))]
+                     [k (observed-value (second m))])))
+        {"hive.operation" :operation
+         "hive.artifact.revision" :revision
+         "hive.request.id" :request}))
+
+(defn- names-run?
+  "True when log line `line` names run `run` as a marker: `hive.run.id=<run>`, or
+   a `run=<run>` field. A bare substring hit does not count, so a case id that
+   happens to appear somewhere else in the line never scopes a line to a run."
+  [line run]
+  (let [run (str run)]
+    (boolean
+     (or (re-find (re-pattern (str "(?:^|[\\s,])(?:hive\\.)?run\\.id=" (java.util.regex.Pattern/quote run) "(?:[\\s,]|$)"))
+                  (str line))
+         (re-find (re-pattern (str "(?:^|[\\s,])run=" (java.util.regex.Pattern/quote run) "(?:[\\s,]|$)"))
+                  (str line))))))
 
 (defn log-joins
   "[join] of `logs` ({service text}) for `test-ids`, lines kept only inside
    `window` (widened by `slack-ms`) when one is given, so a log join covers
-   the case's own time. One row per (service, test id) with the matching
-   lines, trimmed to `max-lines`."
+   the case's own time.
+
+   Every kept line must name run `run` as a marker ON ITS OWN LINE
+   (`hive.run.id=<run>` or `run=<run>`) and carry the case on that same line.
+   Same case text in the same window is not enough, so two runs writing the
+   same case word into one collection source cannot lend each other's lines,
+   and a run with no marker of its own yields no log join at all rather than a
+   stamped one. `:join/run` is that marker, read off the line -- never the
+   `run` the caller passed.
+
+   Identity comes from ONE anchor line per row (the first kept line), so
+   operation, revision and request are never assembled from different
+   requests. Lines that disagree are not merged: the row keeps the anchor's
+   tuple and reports `:join/attributed?` honestly -- false when the anchor
+   named no operation or revision at all."
   [logs {:keys [run test-ids window slack-ms max-lines]
          :or {max-lines 20}}]
   (let [wanted (set (map str test-ids))]
     (vec (for [[svc text] (sort-by key logs)
-               :let [text (if window (str/join "\n" (why/log-window text window (or slack-ms why/default-slack-ms)))
-                             (str text))]
+               :let [text (if window
+                            (str/join "\n" (why/log-window text window (or slack-ms why/default-slack-ms)))
+                            (str text))
+                     marker (when run
+                              (filterv #(names-run? % run) (str/split-lines text)))]
+               :when (seq marker)
                test-id (sort wanted)
-               :let [lines (filterv #(str/includes? % test-id) (str/split-lines text))]
-               :when (seq lines)]
-           {:join/source :log
-            :join/run run
-            :join/test-id test-id
-            :join/service svc
-            :join/lines (count lines)
-            :join/excerpt (vec (take max-lines lines))}))))
+               :let [lines (filterv #(str/includes? % test-id) marker)]
+               :when (seq lines)
+               :let [ident (log-identity (first lines))]]
+           (cond-> {:join/source :log
+                    :join/run (str run)
+                    :join/test-id test-id
+                    :join/service svc
+                    :join/operation (:operation ident)
+                    :join/revision (:revision ident)
+                    :join/attributed? (boolean (and (:operation ident) (:revision ident)))
+                    :join/lines (count lines)
+                    :join/excerpt (vec (take max-lines lines))}
+             (:request ident) (assoc :join/request (:request ident)))))))
 
 ;; ---------------------------------------------------------------- readbacks
+
+(defn readback-identity
+  "The identity an independent readback OBSERVED: {:operation :revision
+   :request}, each nil when nobody observed it. Precedence, strongest first:
+
+     1. `observed-identity`   what the target's reader reported beside the row
+     2. `observed`            a row carrying its own :operation/:revision
+
+   Nothing is ever read off `expected`: an expectation that stamped the
+   observation would make the check agree with itself."
+  [{:keys [observed observed-identity]}]
+  (let [from-row (when (map? observed) (select-keys observed [:operation :revision :request]))
+        id (merge (select-keys (or observed-identity {}) [:operation :revision :request])
+                  from-row)]
+    {:operation (:operation id)
+     :revision (:revision id)
+     :request (:request id)}))
 
 (defn readback
   "A readback row: an INDEPENDENT observation of the same fact, and whether
@@ -273,18 +462,23 @@
    one :dependency-failed.
 
    A readback is correlated evidence like a join, so it carries the run and
-   the test/operation ids it answers for: `:readback/run` and
-   `:readback/test-id` are recorded as given and are never inferred from the
-   observation, which would let the evidence name its own case."
-  [{:keys [id expected observed sensor source run test-id]}]
-  (let [s (classify sensor)]
-    (cond-> {:readback/id id
-             :readback/source (or source :api)
-             :readback/run run
-             :readback/test-id test-id
-             :readback/expected expected
-             :readback/observed observed
-             :readback/sensor-status (:sensor/status s)}
+   the identity it answers for. `:readback/run` and `:readback/test-id` are
+   recorded as given and are never inferred from the observation, which would
+   let the evidence name its own case. `:readback/operation`,
+   `:readback/revision` and `:readback/request` come from
+   `readback-identity` -- the OBSERVER's own report -- never from `expected`."
+  [{:keys [id expected observed sensor source run test-id] :as row}]
+  (let [s (classify sensor)
+        ident (readback-identity row)]
+    (cond-> (merge {:readback/id id
+                    :readback/source (or source :api)
+                    :readback/run run
+                    :readback/test-id test-id
+                    :readback/expected expected
+                    :readback/observed observed
+                    :readback/sensor-status (:sensor/status s)}
+                   (select-keys ident (filter #(some? (get ident %))
+                                              [:operation :revision :request])))
       (= :available (:sensor/status s))
       (assoc :readback/agree? (= expected observed))
 
@@ -300,6 +494,91 @@
   ([rows] (readbacks rows {}))
   ([rows defaults]
    (mapv #(readback (merge (select-keys defaults [:run :test-id]) %)) rows)))
+
+;; ------------------------------------------- portable evidence boundary
+
+(defn- join->observation
+  "One join as a portable observation, or nil when it is not a WITNESS.
+
+   This is the fail-closed edge. `hive-test.evidence/read-run` maps
+   `:join/operation` and `:join/revision` onto the portable facts but knows
+   nothing about `:join/attributed?`, so handing it a row it cannot judge
+   would let an unattributed trace -- or a mixed-span conflict -- satisfy a
+   check. Such a row is dropped here rather than translated, and is reported
+   under `:unattributed` by `->evidence-run` so nothing is silently lost."
+  [join run]
+  (when (true? (:join/attributed? join))
+    (cond-> {:evidence/run (str (or (:join/run join) run))
+             :evidence/check-id (:join/test-id join)
+             :evidence/operation (:join/operation join)
+             :evidence/revision (:join/revision join)
+             :evidence/source :harness
+             :evidence/observed (if (pos? (or (:join/errors join) 0)) :error :ok)
+             :evidence/reported-by :fixture/join
+             :evidence/trace-id (:join/trace-id join)
+             :evidence/service (:join/service join)
+             :evidence/lines (:join/lines join)
+             :evidence/spans (:join/spans join)}
+      (some? (:join/request join)) (assoc :evidence/request (:join/request join)))))
+
+(defn- readback->observation
+  "One readback as a portable observation. Its `:readback/agree?` IS the
+   observation; its identity is the OBSERVER's, which `read-run` would
+   otherwise drop, so it is carried explicitly here."
+  [rb run]
+  (when (contains? rb :readback/agree?)
+    (cond-> {:evidence/run (str (or (:readback/run rb) run))
+             :evidence/check-id (:readback/id rb)
+             :evidence/source (or (:readback/source rb) :api)
+             :evidence/observed (if (:readback/agree? rb) :ok :fail)
+             :evidence/reported-by :fixture/readback}
+      (some? (:readback/operation rb)) (assoc :evidence/operation (:readback/operation rb))
+      (some? (:readback/revision rb)) (assoc :evidence/revision (:readback/revision rb))
+      (some? (:readback/request rb)) (assoc :evidence/request (:readback/request rb)))))
+
+(defn ->evidence-run
+  "`observation` translated into the portable run shape
+   `hive-test.evidence/read-run` (and `diagnose`) reads.
+
+   This is the integration boundary, kept on the PRODUCER side so the receiver
+   stays untouched: the compose adapter owns its own vocabulary and does the
+   translation itself, which is the established adapter style.
+
+   Three things `read-run` cannot do are done here, deliberately:
+
+   - `:fixture/run` is stamped, because an Observation names its fixture but
+     not the run id the checks are judged against.
+   - the CASE id a join carries is mapped to the CHECK id the receiver matches
+     on, through `:case->check` (the narrow explicit key translation this
+     boundary exists for). `read-run` copies `:join/test-id` straight onto
+     `:evidence/check-id`; without this map a join names a case and no check
+     ever finds it. An unmapped case keeps its own id, so nothing is invented.
+   - every join and readback is filtered through its `attributed?` / `agree?`
+     flag. `read-run` maps join identity but not that flag, so an unattributed
+     trace would otherwise witness a check. Unattributed joins are NOT dropped
+     silently: they are listed under `:unattributed` for a report that still
+     wants the overview.
+
+   Sensors and readiness pass through unchanged: `read-run` already folds the
+   producer's three-valued vocabulary (`:available` `:unavailable`
+   `:dependency-failed`) onto the portable one."
+  ([observation run] (->evidence-run observation run {}))
+  ([observation run {:keys [case->check]}]
+   (let [check-of #(get case->check % %)
+         joins (:fixture/joins observation)
+         obs   (->> joins
+                    (keep #(join->observation % run))
+                    (map #(update % :evidence/check-id check-of)))
+         reads (->> (:fixture/readbacks observation)
+                    (keep #(readback->observation % run)))
+         all   (vec (concat obs reads))]
+     {:fixture/run run
+      :fixture/sensors (or (:fixture/sensors observation) {})
+      :fixture/readiness (:fixture/readiness observation)
+      :evidence (vec (map-indexed
+                      (fn [i ev] (assoc ev :evidence/id (str (name run) "-" i)))
+                      all))
+      :unattributed (vec (remove #(true? (:join/attributed? %)) joins))})))
 
 ;; ---------------------------------------------------------------- refusal
 
@@ -369,7 +648,8 @@
 
    The plan's own required sensors drive the verdict; joining is scoped to
    `:run` so no other run's trace or log can satisfy a check."
-  [plan {:keys [health probes traces logs run test-ids window readback-rows active self project now]
+  [plan {:keys [health probes traces logs run test-ids window operation readback-rows
+                active self project now]
          :as in}]
   (let [id (plan-identity plan)
         sens (sensors probes)
@@ -390,9 +670,12 @@
                      :fixture/observed-at (or now (System/currentTimeMillis))
                      :fixture/readiness ready
                      :fixture/sensors sens
-                     :fixture/joins (vec (concat (when traces (trace-joins traces {:run run :test-ids test-ids}))
-                                                 (when logs (log-joins logs {:run run :test-ids test-ids
-                                                                             :window window}))))
+                     :fixture/joins (vec (concat (when traces
+                                                   (trace-joins traces {:run run :test-ids test-ids
+                                                                        :operation operation}))
+                                                 (when logs
+                                                   (log-joins logs {:run run :test-ids test-ids
+                                                                    :window window}))))
                      :fixture/readbacks (readbacks (or readback-rows []) {:run run})
                      :fixture/refusals (vec (or refus []))}
               (r/err? id) (assoc :fixture/plan-problems (plan-problems plan)))]

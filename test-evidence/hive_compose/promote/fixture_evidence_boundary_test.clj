@@ -1,0 +1,201 @@
+(ns hive-compose.promote.fixture-evidence-boundary-test
+  "The cross-package acceptance gate: a REAL hive-compose fixture observation,
+   translated by the producer's own boundary, consumed by the REAL
+   `hive-test.evidence/read-run` and judged by `hive-test.evidence/diagnose`.
+
+   Nothing here hand-writes a normalized evidence row. Every observation comes
+   from `fx/observation` over actual trace and log values, exactly as the
+   pipeline produces them. The one translation is `fx/->evidence-run`, the
+   producer's documented integration seam, and it is given an EXPLICIT
+   case->check map: a join names a case, the receiver matches on a check id,
+   and nothing infers one from the other.
+
+   The negatives are the point. A ready in-run observation must pass with no
+   hand-written substitute, and a same-case foreign run, a wrong operation, a
+   stale revision, a contradictory tuple or an unattributed trace must NOT
+   satisfy a check."
+  (:require [clojure.test :refer [deftest is testing]]
+            [hive-compose.promote.fixture-evidence :as fx]
+            [hive-dsl.result :as r]
+            ;; the REAL receiver, supplied per-invocation on :paths
+            [hive-test.evidence :as ev]))
+
+;; SPDX-License-Identifier: MIT
+
+(def run "run1")
+
+(def plan
+  {:fixture/version "1"
+   :fixture/id "funeraria/reference-planos"
+   :fixture/pins {"sisf-web" "41d35a1ed1981c1c3324e70bade620c3866cbd7f"}
+   :fixture/endpoint "https://localhost:18443"
+   :fixture/services ["sisf-web"]
+   :fixture/required-sensors [:browser :trace]
+   :fixture/owner "coordinator:33286"})
+
+(def healthy {"sisf-web" {:state "running" :health :healthy}})
+(def ok-sensors {:browser (r/ok {:post 201}) :trace (r/ok [])})
+
+(def window [1795890660000 1795890662000])
+
+;; ── the real producer input ────────────────────────────────────────────────
+
+(defn- span [id attrs]
+  {:span/id id :span/parent-id nil :span/service "sisf-web" :span/name "op"
+   :span/start-ms 1000 :span/duration-ms 5.0 :span/status :unset :span/attrs attrs})
+
+(defn- trace-of [id attrs] {:trace/id id :trace/spans [(span "01" attrs)]})
+
+(def ready-trace
+  (trace-of "aaaa0000000000000000000000000001"
+            {"hive.run.id" run "test.id" "case-a"
+             "hive.operation" "op/create" "hive.artifact.revision" "7"}))
+
+(def ready-logs
+  {"sisf-web" "2026-11-28T18:31:00.000Z hive.run.id=run1 case-a hive.operation=op/create hive.artifact.revision=7 201"})
+
+(defn- observe
+  "A REAL observation: the producer folds traces, logs and sensors itself.
+   `op`, when given, is the operation the caller asks the trace join to PROVE;
+   nil means no operation filter, so a trace is selected on run and case alone
+   and reported as an overview when it carries no identity."
+  ([traces logs] (observe traces logs :op/create))
+  ([traces logs op]
+   (fx/observation (cond-> plan op (assoc :fixture/required-sensors [:browser :trace]))
+                   (cond-> {:health healthy :probes ok-sensors
+                            :traces traces :logs logs
+                            :run run :test-ids ["case-a"]
+                            :now 1}
+                     op (assoc :operation op)))))
+
+;; ── the expected checks, held INDEPENDENT of the observation ───────────────
+
+(def check-render
+  {:check/id :c/rendered
+   :check/case :case/a
+   :check/operation :op/create
+   :check/revision 7
+   :check/layer :render
+   :check/want :present})
+
+(def case->check {"case-a" :c/rendered})
+
+(defn- translate [observation]
+  (fx/->evidence-run observation run {:case->check case->check}))
+
+(defn- diagnose! [observation]
+  (ev/diagnose run [check-render] (translate observation)))
+
+;; ── the positive ──────────────────────────────────────────────────────────
+
+(deftest a-ready-in-run-observation-passes-with-no-hand-written-substitute
+  (let [o (observe [ready-trace] ready-logs)
+        r (diagnose! o)]
+    (testing "the producer attributed the trace from real span metadata"
+      (is (true? (:join/attributed? (first (:fixture/joins o)))))
+      (is (= :op/create (:join/operation (first (:fixture/joins o)))))
+      (is (= 7 (:join/revision (first (:fixture/joins o))))))
+    (testing "and the real receiver, reading that, passes the check"
+      (is (= :passed (:report/status r)) (pr-str r))
+      (is (true? (:report/pass? r)))
+      (is (empty? (:report/rejected r))))
+    (testing "the witness is harness provenance, not a browser request"
+      (is (= :harness (get-in r [:report/checks 0 :witness :source]))))))
+
+;; ── the negatives ─────────────────────────────────────────────────────────
+
+(deftest a-same-case-foreign-run-log-does-not-satisfy-the-check
+  (let [foreign {"sisf-web" "2026-11-28T18:31:00.000Z hive.run.id=run-other case-a hive.operation=op/create hive.artifact.revision=7 201"}
+        o (observe [ready-trace] foreign)
+        r (diagnose! o)]
+    (testing "the foreign run's log line yielded no log join at all"
+      (is (empty? (filter #(= :log (:join/source %)) (:fixture/joins o)))))
+    (testing "and the trace join, which is ours, is the only evidence"
+      (is (= 1 (count (:evidence (translate o))))))))
+
+(deftest a-wrong-operation-trace-does-not-satisfy-the-check
+  (let [wrong (trace-of "dddd0000000000000000000000000004"
+                        {"hive.run.id" run "test.id" "case-a"
+                         "hive.operation" "op/deny" "hive.artifact.revision" "7"})
+        o (observe [wrong] {})
+        r (diagnose! o)]
+    (testing "operation selection excluded it: no join was produced"
+      (is (empty? (:fixture/joins o))))
+    (testing "so the check is incomplete, not passed"
+      (is (= :incomplete (:report/status r)) (pr-str r)))))
+
+(deftest a-stale-revision-does-not-satisfy-the-check
+  (let [stale (trace-of "eeee0000000000000000000000000005"
+                        {"hive.run.id" run "test.id" "case-a"
+                         "hive.operation" "op/create" "hive.artifact.revision" "6"})
+        o (observe [stale] {})
+        r (diagnose! o)]
+    (testing "the producer reported the revision it actually observed"
+      (is (= 6 (:join/revision (first (:fixture/joins o))))))
+    (testing "and the receiver refused it as stale rather than passing it"
+      (is (= :incomplete (:report/status r)) (pr-str r))
+      (is (= [:stale-revision] (map :reason (:report/rejected r)))))))
+
+(deftest contradictory-spans-are-withheld-not-invented
+  ;; Two spans carry DIFFERENT requests. The producer must not pick one; the
+  ;; row is unattributed and therefore cannot witness.
+  (let [t {:trace/id "9999000000000000000000000000007"
+           :trace/spans [(span "01" {"hive.run.id" run "test.id" "case-a"
+                                     "hive.operation" "op/create"
+                                     "hive.artifact.revision" "7"
+                                     "hive.request.id" "req/one"})
+                         (span "02" {"hive.run.id" run "test.id" "case-a"
+                                     "hive.operation" "op/create"
+                                     "hive.artifact.revision" "7"
+                                     "hive.request.id" "req/two"})]}
+        o (observe [t] {})
+        translated (translate o)
+        r (diagnose! o)]
+    (is (= #{:request} (:join/conflict (first (:fixture/joins o)))))
+    (is (false? (:join/attributed? (first (:fixture/joins o)))))
+    (is (= 1 (count (:unattributed translated))) "kept for the overview")
+    (is (empty? (:evidence translated)) "but not translated into a witness")
+    (is (= :incomplete (:report/status r)) (pr-str r))))
+
+(deftest an-unattributed-trace-is-an-overview-not-a-witness
+  ;; A trace with no observed operation. Observed WITHOUT an operation filter,
+  ;; so it is selected on run and case and surfaces as an overview row -- it is
+  ;; not silently discarded, and it does not witness.
+  (let [bare (trace-of "ffff0000000000000000000000000006"
+                       {"hive.run.id" run "test.id" "case-a"})
+        o (observe [bare] {} nil)
+        translated (translate o)
+        r (diagnose! o)]
+    (testing "it is listed as an overview, not lost"
+      (is (= 1 (count (:fixture/joins o))))
+      (is (false? (:join/attributed? (first (:fixture/joins o)))))
+      (is (= 1 (count (:unattributed translated)))))
+    (testing "but it contributes no evidence and witnesses nothing"
+      (is (empty? (:evidence translated)))
+      (is (= :incomplete (:report/status r)) (pr-str r))
+      (is (= :no-witness (get-in r [:report/causes :c/rendered]))))))
+
+;; ── the boundary itself ───────────────────────────────────────────────────
+
+(deftest the-boundary-carries-every-identity-key-the-receiver-compares
+  (let [o (observe [ready-trace] ready-logs)
+        translated (translate o)
+        obs (first (:evidence translated))]
+    (testing "run, check, operation and revision all survive the seam"
+      (is (= run (:evidence/run obs)))
+      (is (= :c/rendered (:evidence/check-id obs)) "the configured CHECK id, not the case")
+      (is (= :op/create (:evidence/operation obs)))
+      (is (= 7 (:evidence/revision obs)))
+      (is (string? (:evidence/id obs)) "an id, so the receiver can report it")))
+  (testing "read-run folds the translated sensors without renaming them"
+    (let [norm (ev/read-run (translate (observe [ready-trace] ready-logs)))]
+      (is (some #(= :ready (:sensor/status %)) (:sensors norm))))))
+
+(deftest the-case-to-check-map-is-explicit-and-never-inferred
+  (let [o (observe [ready-trace] ready-logs)]
+    (testing "with no configuration the case id is carried as-is, never equated to a check"
+      (let [obs (first (:evidence (fx/->evidence-run o run)))]
+        (is (= "case-a" (:evidence/check-id obs)))))
+    (testing "and an unmapped case keeps its own id even when a map is supplied"
+      (let [obs (first (:evidence (fx/->evidence-run o run {:case->check {"other" :c/x}})))]
+        (is (= "case-a" (:evidence/check-id obs)))))))

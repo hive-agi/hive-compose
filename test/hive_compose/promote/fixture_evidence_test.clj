@@ -8,7 +8,8 @@
             [hive-compose.port :as port]
             [hive-compose.promote.fixture-evidence :as fx]
             [hive-compose.stub-trace :as stuck]
-            [hive-dsl.result :as r]))
+            [hive-dsl.result :as r]
+            [clojure.string :as str]))
 
 ;; SPDX-License-Identifier: MIT
 
@@ -154,15 +155,125 @@
     (is (= [] (fx/trace-joins [trace] {:run "run1" :test-ids []})))))
 
 (deftest a-log-join-keeps-only-the-window-and-the-test
-  (let [logs {"sisf-reference" (str "2026-11-28T18:31:00.000Z office-writer POST 201\n"
-                                    "2026-11-28T18:45:00.000Z office-writer later, outside\n"
-                                    "2026-11-28T18:31:01.000Z unrelated request")}
+  (let [logs {"sisf-reference" (str "2026-11-28T18:31:00.000Z hive.run.id=run1 office-writer POST 201\n"
+                                    "2026-11-28T18:45:00.000Z hive.run.id=run1 office-writer later, outside\n"
+                                    "2026-11-28T18:31:01.000Z hive.run.id=run1 unrelated request")}
         window [1795890660000 1795890662000]   ; 2026-11-28T18:31:00Z .. 18:31:02Z
         joins (fx/log-joins logs {:run "run1" :test-ids ["office-writer"]
                                   :window window :slack-ms 0})]
     (is (= 1 (count joins)))
     (is (= 1 (:join/lines (first joins))) "the line outside the window is dropped")
     (is (every? #(re-find #"18:31:00" %) (:join/excerpt (first joins))))))
+
+;; ---------------------------------------------------- identity: no synthesis
+
+(defn- s [id attrs]
+  {:span/id id :span/parent-id nil :span/service "sisf-web" :span/name "op"
+   :span/start-ms 1000 :span/duration-ms 5.0 :span/status :unset :span/attrs attrs})
+
+(deftest a-span-tuple-is-read-off-one-span-never-assembled
+  (testing "each field comes from the span that carries it"
+    (is (= {:run "run1" :test-id "case-a" :operation :op/create :revision 7 :request :req/one}
+           (fx/span-correlation (s "01" {"hive.run.id" "run1" "test.id" "case-a"
+                                          "hive.operation" "op/create"
+                                          "hive.artifact.revision" "7"
+                                          "hive.request.id" "req/one"})))))
+  (testing "a field the span lacks is nil, not borrowed"
+    (is (nil? (:revision (fx/span-correlation (s "01" {"hive.run.id" "run1"})))))))
+
+(deftest mixed-spans-never-synthesize-a-tuple
+  ;; Two spans in ONE trace, same run and case, carrying DIFFERENT requests.
+  ;; The old implementation took the first value per field across spans, which
+  ;; built a tuple no span ever held. Now the disagreement is reported and the
+  ;; row is not a witness.
+  (let [t {:trace/id "aaaa0000000000000000000000000001"
+           :trace/spans [(s "01" {"hive.run.id" "run1" "test.id" "case-a"
+                                   "hive.operation" "op/create"
+                                   "hive.artifact.revision" "7"
+                                   "hive.request.id" "req/one"})
+                         (s "02" {"hive.run.id" "run1" "test.id" "case-a"
+                                   "hive.operation" "op/create"
+                                   "hive.artifact.revision" "7"
+                                   "hive.request.id" "req/two"})]}
+        [row :as rows] (fx/trace-joins [t] {:run "run1" :test-ids ["case-a"]})]
+    (is (= 1 (count rows)))
+    (testing "the conflicting field is withheld and named"
+      (is (false? (:join/attributed? row)))
+      (is (= #{:request} (:join/conflict row)))
+      (is (nil? (:join/request row)) "no request is asserted on a disagreement"))
+    (testing "but the operation and revision the spans AGREE on survive"
+      (is (= :op/create (:join/operation row)))
+      (is (= 7 (:join/revision row))))
+    (testing "and the overview still reports the errors it saw"
+      (is (= 2 (:join/spans row)))
+      (is (contains? row :join/errors)))))
+
+(deftest a-span-from-another-run-cannot-supply-a-field
+  ;; The run is checked on the SAME span that would supply identity: a trace
+  ;; holding one attributed span and one foreign span yields only the
+  ;; attributed one, so a foreign span's request can never leak in.
+  (let [t {:trace/id "bbbb0000000000000000000000000002"
+           :trace/spans [(s "01" {"hive.run.id" "run1" "test.id" "case-a"
+                                   "hive.operation" "op/create" "hive.artifact.revision" "7"})
+                         (s "02" {"hive.run.id" "run-other" "test.id" "case-a"
+                                   "hive.operation" "op/create" "hive.artifact.revision" "7"
+                                   "hive.request.id" "req/evil"})]}
+        [row :as rows] (fx/trace-joins [t] {:run "run1" :test-ids ["case-a"]})]
+    (is (= 1 (count rows)))
+    (is (= 1 (:join/spans row)) "only the span attributed to run1 is counted")
+    (is (nil? (:join/request row)) "the foreign span's request never appears")
+    (is (true? (:join/attributed? row)))))
+
+(deftest a-trace-with-no-observed-identity-is-not-a-witness
+  (let [t {:trace/id "cccc0000000000000000000000000003"
+           :trace/spans [(s "01" {"hive.run.id" "run1" "test.id" "case-a"})]}
+        [row :as rows] (fx/trace-joins [t] {:run "run1" :test-ids ["case-a"]})]
+    (is (= 1 (count rows)) "the trace is still listed as an overview")
+    (is (false? (:join/attributed? row)))
+    (is (nil? (:join/operation row)))
+    (is (nil? (:join/revision row)))))
+
+(deftest same-case-interleaved-logs-yield-only-the-owning-run
+  (let [logs {"sisf-reference"
+              (str "2026-11-28T18:31:00.000Z hive.run.id=run1 office-writer hive.operation=op/create hive.artifact.revision=7 201\n"
+                   "2026-11-28T18:31:00.500Z hive.run.id=run-other office-writer hive.operation=op/create hive.artifact.revision=7 201\n"
+                   "2026-11-28T18:31:01.000Z hive.run.id=run-other office-writer hive.operation=op/deny hive.artifact.revision=7 403")}
+        window [1795890660000 1795890662000]
+        [row :as rows] (fx/log-joins logs {:run "run1" :test-ids ["office-writer"]
+                                           :window window :slack-ms 0})]
+    (is (= 1 (count rows)))
+    (testing "the foreign run's same-case lines are excluded"
+      (is (= 1 (:join/lines row)))
+      (is (every? #(str/includes? % "hive.run.id=run1") (:join/excerpt row))))
+    (testing "and the identity is the owning run's"
+      (is (= "run1" (:join/run row)))
+      (is (= :op/create (:join/operation row)))
+      (is (= 7 (:join/revision row)))
+      (is (true? (:join/attributed? row))))))
+
+(deftest log-identity-is-never-merged-across-lines
+  ;; The anchor line names an operation but NO revision. A later line names a
+  ;; revision. The old shape would have merged them; identity is per-line, so
+  ;; the row reports what its anchor actually said.
+  (let [logs {"svc" (str "2026-11-28T18:31:00.000Z hive.run.id=run1 case-a hive.operation=op/create 201\n"
+                         "2026-11-28T18:31:00.100Z hive.run.id=run1 case-a hive.artifact.revision=7 201")}
+        window [1795890660000 1795890662000]
+        [row :as rows] (fx/log-joins logs {:run "run1" :test-ids ["case-a"]
+                                           :window window :slack-ms 0})]
+    (is (= 1 (count rows)))
+    (is (= :op/create (:join/operation row)))
+    (is (nil? (:join/revision row)) "the revision from the other line is not adopted")
+    (is (false? (:join/attributed? row)))))
+
+(deftest a-log-set-without-a-run-marker-yields-no-join
+  (let [logs {"svc" "2026-11-28T18:31:00.000Z office-writer hive.operation=op/create 201"}
+        window [1795890660000 1795890662000]]
+    (is (= [] (fx/log-joins logs {:run "run1" :test-ids ["office-writer"]
+                                  :window window :slack-ms 0})))
+    (testing "a bare case-word hit is not a run marker"
+      (is (= [] (fx/log-joins {"svc" "2026-11-28T18:31:00.000Z run1x9 office-writer 201"}
+                              {:run "run1" :test-ids ["office-writer"]
+                               :window window :slack-ms 0}))))))
 
 ;; ---------------------------------------------------------------- readbacks
 
@@ -281,7 +392,7 @@
 (deftest the-observation-carries-identity-readiness-and-joins
   (let [o (fx/observation plan {:health healthy :probes ok-sensors
                                 :traces [trace foreign-trace]
-                                :logs {"sisf-reference" "2026-11-28T18:31:00.000Z office-writer POST 201"}
+                                :logs {"sisf-reference" "2026-11-28T18:31:00.000Z hive.run.id=run1 office-writer POST 201"}
                                 :run "run1" :test-ids ["office-writer"]
                                 :readback-rows [{:id :readback/http :expected {:id 7} :observed {:id 7}
                                                  :sensor (r/ok {:status 200})}]
