@@ -39,4 +39,17 @@
 
   :build {:deps {io.github.hive-agi/hive-build {:mvn/version "0.3.3"}}
           :jvm-opts ["-Xmx1g"]
-          :ns-default hive-build.api}}}
+          :ns-default hive-build.api}
+  :test-evidence {:extra-paths ["test" "test-evidence"]
+                   ;; Portable: no absolute path, no :main-opts. The consumer source is supplied
+                   ;; per-invocation, which is how a cross-package conformance suite must work --
+                   ;; the checkout of the consumer is the caller's choice, never this repo's.
+                   ;;
+                   ;;   hive-clj -J-Xmx1200m -Sdeps '{:paths ["src" "test" "test-evidence"
+                   ;;     \"/path/to/hive-test/src\"]}' -M -e '(require ...)'
+                   ;;
+                   ;; or add the same :paths through any -Sdeps the runner allows.
+                   :extra-deps {io.github.cognitect-labs/test-runner
+                                {:git/tag "v0.5.1" :git/sha "dfb30dd"}
+                                org.clojure/test.check {:mvn/version "1.1.3"}
+                                com.networknt/json-schema-validator {:mvn/version "3.0.8"}}}}}
