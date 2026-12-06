@@ -1,0 +1,40 @@
+[[{"command" "up", "profile" "api", "wait" "true", "no_deps" false}
+  {:error? false,
+   :body
+   {"profile" "api",
+    "project" "shop",
+    "services" ["api" "db"],
+    "out" ""}}]
+ [{"command" "up", "profile" "nope"}
+  {:error? true,
+   :body
+   {"error" "unknown-profile",
+    "profile" "nope",
+    "known" ["api" "blog"]}}]
+ [{"command" "up"}
+  {:error? true,
+   :body {"error" "missing-param", "param" "profile or target"}}]
+ [{"command" "up",
+   "target" "shop/api",
+   "env" {"X" "1", "P" {"pass" "a/b"}}}
+  {:error? true,
+   :body
+   {"error" "held-by-another-section",
+    "profile" "shop/api",
+    "holders"
+    [{"section" "api",
+      "agents" [],
+      "services" ["api"],
+      "reason" "config-differs",
+      "differs" {"env" ["P" "X"]}}],
+    "message"
+    "another live section holds what this call would recreate: api held by section api (no claiming agent), whose containers were created from other compose inputs (env P X), so up would recreate them. Recreating it now takes it from under that section.",
+    "hint"
+    "ask the owning agent first (or work in its section: claim its target), or pass allow_shared=true to recreate anyway"}}]
+ [{"command" "up", "target" "shop/db", "env" {"X" {"bogus" "y"}}}
+  {:error? true,
+   :body
+   {"error" "invalid-param",
+    "param" "env",
+    "problems" {"X" ["should be a string"]},
+    "hint" "a value is a string or {\"pass\": \"<store path>\"}"}}]]

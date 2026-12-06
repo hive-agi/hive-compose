@@ -1,0 +1,39 @@
+[[{"command" "plan", "stack" "shop"}
+  {:error? false,
+   :body
+   {"diff"
+    {"stack" "shop",
+     "run" "shop000000",
+     "instances"
+     [{"instance" "kafka/kafka",
+       "capability" "kafka",
+       "mode" "shared",
+       "compose-project" "kafka",
+       "state" "to-start",
+       "running" [],
+       "to-start" ["kafka"],
+       "consumers" ["shop"]}],
+     "consumers"
+     [{"consumer" "shop",
+       "network" "hive-shop000000-shop",
+       "attach" [{"instance" "kafka/kafka", "aliases" ["kafka"]}]}],
+     "summary"
+     {"instances" 1,
+      "shared" 1,
+      "private" 0,
+      "running" 0,
+      "partial" 0,
+      "to-start" 1}},
+    "budget"
+    {"instances" {"kafka/kafka" {"unbounded?" false, "source" "none"}},
+     "total-mem" 0,
+     "unshared-mem" 0,
+     "saved-mem" 0,
+     "uncapped" ["kafka/kafka"]},
+    "admission" "ok",
+    "warnings" [],
+    "text"
+    "Stack shop, run shop000000: 1 instances (1 shared, 0 private), 0 running, 0 partial, 1 to start.\n  + kafka/kafka shared  kafka    to-start +kafka\nConsumers:\n  shop -> hive-shop000000-shop <- kafka/kafka as kafka\n\nkafka/kafka  no mem cap\ntotal capped memory 0b\nnot in the total (no mem cap): kafka/kafka"}}]
+ [{"command" "plan", "stack" "nope"}
+  {:error? true,
+   :body {"error" "unknown-stack", "stack" "nope", "known" ["shop"]}}]]

@@ -1,0 +1,18 @@
+[[{"command" "release", "target" "api", "agent" "ling-2"}
+  {:error? false,
+   :body
+   {"profile" "api",
+    "agent" "ling-2",
+    "claims" ["coordinator:x" "ling-1"]}}]
+ [{"command" "release",
+   "profile" "api",
+   "agent" "ling-1",
+   "stop" "true"}
+  {:error? false,
+   :body
+   {"profile" "api",
+    "agent" "ling-1",
+    "claims" ["coordinator:x"],
+    "note" "not stopped: other agents still claim it"}}]
+ [{"command" "release", "target" "stack:nope", "agent" "ling-1"}
+  {:error? true, :body {"error" "unknown-run", "run" "nope"}}]]

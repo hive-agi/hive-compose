@@ -1,0 +1,16 @@
+[[{"command" "stack-down", "run" "shoprun1"}
+  {:error? false,
+   :body
+   {"runs"
+    [{"run" "shoprun1",
+      "stack" "shop",
+      "consumers" ["shop"],
+      "released"
+      [{"instance" "kafka/kafka",
+        "project" "kafka",
+        "services" ["kafka"]}],
+      "kept" [],
+      "networks-removed" ["hive-shoprun1-shop"]}]}}]
+ [{"command" "stack-down", "run" "nope1"}
+  {:error? true,
+   :body {"error" "unknown-run", "run" "nope1", "known" []}}]]
