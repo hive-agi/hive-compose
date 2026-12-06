@@ -24,7 +24,9 @@
    :status :up|:partial :claims {agent Claim} :orphaned-at ms}. What ran
    before the runs is global, not per run: `:preexisting {provider-project
    #{service}}` beside `:stacks` (`run/mark-preexisting`,
-   `run/reconcile-preexisting`).
+   `run/reconcile-preexisting`). A run taken down leaves a tombstone
+   `:stack-tombstones {run {:at :by :reason}}` in the same swap; the state
+   merge drops a run only for it (`promote.sync`), compacted after a week.
 
    stack-up!, stack-down!, reap!, claim! and release-claim! are serialized
    on one lock per state: the monitor of the context's state atom (a
@@ -41,6 +43,7 @@
             [hive-compose.promote.stack :as stack]
             [hive-compose.promote.stack-run :as run]
             [hive-compose.promote.swarm :as sw]
+            [hive-compose.promote.sync :as sync]
             [hive-compose.promote.target :as target]
             [hive-compose.promote.wiring :as wiring]
             [hive-compose.schema :as schema]
@@ -70,7 +73,7 @@
 
 
 (defn- persist! [{:keys [state save!]}]
-  (when save! (save! (select-keys @state [:active :current :stacks :preexisting]))))
+  (when save! (save! (select-keys @state [:active :current :stacks :preexisting :stack-tombstones]))))
 
 (defn- now [ctx] ((:now ctx)))
 
@@ -505,6 +508,11 @@
                 (constantly step))
       :else (r/ok step))))
 
+(def ^:private tombstone-writer
+  "Who a tombstone names: this JVM, so a tombstone read back from the state
+   file says which process took the run down."
+  (str "hive-compose pid " (.pid (java.lang.ProcessHandle/current))))
+
 (defn- down-run!
   "Result<report>: run `rid` taken down: its release planned against the
    state, the IO done and the entry dropped. Called under the stack lock
@@ -519,7 +527,12 @@
         released (mapv #(release-instance! ctx engine sp %) steps)
         errors (vec (filter r/err? (concat consumers nets released)))]
     (if (empty? errors)
-      (do (swap! (:state ctx) update :stacks dissoc rid)
+      ;; the entry leaves with its tombstone in ONE swap: the state merge
+      ;; drops a run only for a tombstone, never for its absence
+      (do (swap! (:state ctx) #(-> %
+                                   (update :stacks dissoc rid)
+                                   (update :stack-tombstones sync/bury rid {:by tombstone-writer :reason :stack-down}
+                                           (now ctx) sync/default-tombstone-ttl-ms)))
           (persist! ctx)
           (r/ok {:run rid :stack (:stack/id e)
                  :consumers (mapv :ok consumers)
