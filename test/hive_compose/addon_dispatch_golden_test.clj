@@ -87,7 +87,9 @@
                     %)
                  v))
 
-(defmacro ^:private with-world [[w] & body]
+(defmacro ^:private with-world
+  {:clj-kondo/lint-as 'clojure.core/fn}
+  [[w] & body]
   `(let [~w (world)]
      (try ~@body (finally (addon/shutdown! (:a ~w))))))
 

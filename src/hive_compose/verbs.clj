@@ -1,0 +1,384 @@
+(ns hive-compose.verbs
+  "The `compose` tool's verbs as one registered table (card
+   20261123235139-11ab9e63). A verb is a map: :verb/name, :verb/help (the line
+   `help` answers), :verb/ctx? (false: runs before the addon is initialized)
+   and :verb/run, a fn [env params] -> Result where env is {:ctx the addon
+   context, :state the addon state as read for this call, :tick! and :reload!
+   the addon's own passes}. Parameter coercion is pure (`call-options`,
+   `stack-opts`, `test-opts`, `faults-request`, ...); the guards a call runs
+   under are named higher-order functions (`guard`, `on-subject`,
+   `on-effective`, `on-section`). `hive-compose.addon/dispatch` is lookup,
+   call, and the unknown-command error."
+  (:require [clojure.string :as str]
+            [hive-compose.pipeline.faults :as faults]
+            [hive-compose.pipeline.flaky :as flaky]
+            [hive-compose.pipeline.ops :as ops]
+            [hive-compose.pipeline.orphans :as orphans]
+            [hive-compose.pipeline.ownership :as ownership]
+            [hive-compose.pipeline.restart :as restart]
+            [hive-compose.pipeline.stacks :as stacks]
+            [hive-compose.pipeline.suites :as suites]
+            [hive-compose.pipeline.swarm :as swarm]
+            [hive-compose.pipeline.why :as why]
+            [hive-compose.promote.config :as config]
+            [hive-compose.promote.env :as env]
+            [hive-compose.promote.profile :as profile]
+            [hive-compose.promote.target :as target]
+            [hive-compose.schema :as schema]
+            [hive-dsl.result :as r]))
+
+;; SPDX-License-Identifier: MIT
+
+;; ---------------------------------------------------------------------------
+;; parameters: pure
+
+(defn param
+  "Param `k` of `params`, under its string or its keyword key."
+  [params k]
+  (or (get params k) (get params (keyword k))))
+
+(defn- str-param [params k] (some-> (param params k) str))
+
+(defn flag
+  "A boolean param as sent over MCP (true, \"true\"), nil when absent."
+  [params k]
+  (let [v (param params k)]
+    (cond (nil? v) nil
+          (string? v) (= "true" (str/lower-case v))
+          :else (boolean v))))
+
+(defn call-options
+  "The per-call options of `up`/`switch`/`restart`, from the tool params. An
+   env value {\"pass\" path} stays a reference, read only when containers are
+   created."
+  [params]
+  {:no-deps? (flag params "no_deps")
+   :wait? (flag params "wait")
+   ;; a null value forgets that var from what the section remembers
+   :env (some->> (param params "env")
+                 (into {} (map (fn [[k v]] [(name k) (when (some? v) (env/from-param v))]))))})
+
+(defn checked-options
+  "Result<opts>: `opts` when its env is an Env, else why not. The problems
+   name the variable and the rule broken, never a value."
+  [opts]
+  (if-let [problems (some->> (:env opts) target/set-values (schema/explain schema/Env))]
+    (r/err :compose/invalid-param {:param "env" :problems problems
+                                   :hint "a value is a string or {\"pass\": \"<store path>\"}"})
+    (r/ok opts)))
+
+(defn agent-param
+  "The claiming agent: `agent`, else the `agent_id` the host stamps on a call."
+  [params]
+  (some-> (or (param params "agent") (param params "agent_id")) str))
+
+(defn ttl-minutes-param
+  "Result<minutes-or-nil>: the `ttl_minutes` of a claim (a JSON integer, or
+   digits as text), nil when absent; anything else is an invalid-param."
+  [params]
+  (let [v (param params "ttl_minutes")]
+    (cond
+      (nil? v) (r/ok nil)
+      (int? v) (r/ok (long v))
+      (and (string? v) (re-matches #"\d{1,9}" v)) (r/ok (Long/parseLong v))
+      :else (r/err :compose/invalid-param {:param "ttl_minutes" :value v
+                                           :hint "a whole number of minutes, at least 1"}))))
+
+(defn claim-opts
+  "Result<{:note :ttl-minutes}> of a claim's params."
+  [params]
+  (r/map-ok (ttl-minutes-param params)
+            (fn [t] {:note (str-param params "note") :ttl-minutes t})))
+
+(defn stack-opts
+  "The options of `stack-up`/`stack-down`/`stack-status`/`plan` from the tool
+   params: stack, run, wait (stack-up waits by default)."
+  [params]
+  (cond-> {}
+    (param params "stack") (assoc :stack (str (param params "stack")))
+    (param params "run") (assoc :run (str (param params "run")))
+    (some? (flag params "wait")) (assoc :wait? (flag params "wait"))))
+
+(defn test-opts
+  "The options of `test` from the tool params: suites, projects (\"X,Y\" or a
+   list), run, keep_up, dry_run, wait."
+  [params]
+  (cond-> {}
+    (param params "suites") (assoc :suites (param params "suites"))
+    (param params "projects") (assoc :projects (param params "projects"))
+    (param params "run") (assoc :run (str (param params "run")))
+    (some? (flag params "keep_up")) (assoc :keep-up? (flag params "keep_up"))
+    (some? (flag params "dry_run")) (assoc :dry-run? (flag params "dry_run"))
+    (some? (flag params "wait")) (assoc :wait? (flag params "wait"))
+    (param params "variants") (assoc :variants (param params "variants"))
+    (some? (flag params "skip_fails")) (assoc :skip-fails? (flag params "skip_fails"))))
+
+(def test-params
+  "The params `test-opts` reads; `command-params` \"test\" must equal it
+   (addon_test checks), so the API never refuses what `test` reads."
+  #{"suites" "projects" "run" "keep_up" "dry_run" "wait" "variants" "skip_fails"})
+
+(defn faults-request
+  "Result<request> of the `faults` command's params: run, op, proxy and toxic
+   ({type attributes stream toxicity name}, keys as JSON gives them)."
+  [params]
+  (let [toxic (param params "toxic")]
+    (if (and (some? toxic) (not (map? toxic)))
+      (r/err :compose/invalid-param {:param "toxic" :hint "an object {type, attributes, stream, toxicity, name}"})
+      (r/ok {:run (str-param params "run")
+             :op (str-param params "op")
+             :proxy (str-param params "proxy")
+             :toxic (when toxic
+                      (let [t (into {} (map (fn [[k v]] [(keyword (name k)) v])) toxic)]
+                        (cond-> t
+                          (map? (:attributes t)) (update :attributes #(into {} (map (fn [[k v]] [(name k) v])) %)))))}))))
+
+(defn flaky-limit
+  "The `limit` of `flaky`: a number or digits, at least 1, default 20."
+  [params]
+  (let [l (param params "limit")]
+    (max 1 (cond (number? l) (long l)
+                 (and (string? l) (re-matches #"\d+" l)) (Long/parseLong l)
+                 :else 20))))
+
+(defn- subject-call
+  "The section a call names: {:target :id}."
+  [params]
+  {:target (str-param params "target") :id (str-param params "profile")})
+
+;; ---------------------------------------------------------------------------
+;; guards: named higher-order functions
+
+(defn guard
+  "Run thunk `f` for call `mode` on `p` under the ownership guard (refused
+   while another live section holds what it would recreate, unless
+   allow_shared), itself around the orphan guard (refused while a dead
+   daemon's processes hold its volumes or ports, unless allow_orphans)."
+  [ctx params p mode recreate? f]
+  (ownership/guarded ctx p mode recreate? (flag params ownership/override-param)
+                     #(orphans/guarded ctx p (flag params orphans/override-param) f)))
+
+(defn on-subject
+  "`f` of the section the call names (ops/subject), with the call's env."
+  [ctx params f]
+  (r/bind (checked-options (call-options params))
+          (fn [o]
+            (r/bind (ops/subject ctx (assoc (subject-call params) :env (:env o)))
+                    #(f (profile/with-call-options % (select-keys o [:env])))))))
+
+(defn on-effective
+  "up, switch and restart: `f` [p section opts] of the subject with the
+   compose inputs it must run with (remembered call env, holding section),
+   see ops/effective-subject. A holder whose checkout is gone was not used:
+   the answer says so under :holder-skipped."
+  [ctx params f]
+  (r/bind (checked-options (call-options params))
+          (fn [o]
+            (r/bind (ops/effective-subject ctx (assoc (subject-call params) :env (:env o)))
+                    (fn [{:keys [profile section holder-skipped]}]
+                      (cond-> (f (profile/with-call-options profile (dissoc o :env)) section o)
+                        holder-skipped (r/map-ok #(assoc % :holder-skipped holder-skipped))))))))
+
+(defn on-section
+  "claim/release: `f` of the section the target names, first as an active
+   section id or a preset id."
+  [ctx params f]
+  (r/bind (ops/section-subject ctx (subject-call params)) f))
+
+(defn announced
+  "`res` of an up or switch, with the swarm told about the section's shared
+   nREPLs (:announced, when a notice went out)."
+  [ctx res]
+  (if (r/ok? res)
+    (let [n (swarm/announce-up! ctx (get-in res [:ok :profile]))]
+      (cond-> res (and n (r/ok? n)) (assoc-in [:ok :announced] true)))
+    res))
+
+;; ---------------------------------------------------------------------------
+;; handlers: [env params] -> Result
+
+(defn- status [{:keys [ctx state]} _]
+  (r/ok (cond-> (assoc (ops/status ctx) :last-pass (:last-pass state))
+          (:api state) (assoc :api (:api state)))))
+
+(defn- starting
+  "up and switch: `start!` [ctx p] under the guards, announced."
+  [start!]
+  (fn [{:keys [ctx]} params]
+    (announced ctx (on-effective ctx params
+                                 (fn [p _ _] (guard ctx params p :up false #(start! ctx p)))))))
+
+(defn- claim-section
+  "A claim on a section: adopt and start use the inputs an up would
+   (remembered call env, holding section); the start passes up's guards."
+  [ctx params o p0]
+  (r/let-ok [{p :profile} (ops/effective-subject
+                           ctx (ops/claim-call ctx p0 (str-param params "target") (str-param params "profile")))]
+    (swarm/claim! ctx p (agent-param params)
+                  (assoc o :start! #(guard ctx params p :up false (fn [] (ops/up-profile! ctx p)))))))
+
+(defn- claim [{:keys [ctx]} params]
+  (r/bind (claim-opts params)
+          (fn [o]
+            (if-let [run (stacks/claim-run (str-param params "target"))]
+              (stacks/claim! ctx run (agent-param params) o)
+              (on-section ctx params #(claim-section ctx params o %))))))
+
+(defn- release [{:keys [ctx]} params]
+  (let [opts {:stop? (flag params "stop")}]
+    (if-let [run (stacks/claim-run (str-param params "target"))]
+      (stacks/release-claim! ctx run (agent-param params) opts)
+      (on-section ctx params #(swarm/release-claim! ctx % (agent-param params) opts)))))
+
+(defn- plan [{:keys [ctx]} params]
+  (let [o (stack-opts params)]
+    (config/mark-plan (stacks/plan ctx o) (:settings ctx) (:stack o) (:exists? ctx))))
+
+(defn- why [{:keys [ctx]} params]
+  (r/map-ok (why/why! ctx {:test (str-param params "test") :run (str-param params "run")})
+            #(dissoc % :why/markdown)))
+
+(defn- restart
+  "A target is restarted from the live section holding its services (its
+   dir, files and env); profile=<id> with a target names that section. A
+   recreate's env is remembered by the section it ran from (the holder)."
+  [{:keys [ctx]} params]
+  (on-effective ctx params
+                (fn [p section o]
+                  (let [recreate? (flag params "recreate")
+                        res (guard ctx params p :restart recreate? #(restart/restart-profile! ctx p recreate?))]
+                    (when (and recreate? (r/ok? res))
+                      (ops/remember-call-env! ctx (or section (:profile/id p)) (:env o))
+                      ;; recreated from p: an assumed section's inputs are now known
+                      (ops/inputs-known! ctx (or section (:profile/id p)) p))
+                    res))))
+
+(defn- touch [{:keys [ctx]} params]
+  (let [{:keys [target id]} (subject-call params)]
+    (if (or target id)
+      (on-subject ctx params #(ops/touch! ctx (:profile/id %)))
+      (ops/touch-all! ctx (str-param params "project")))))
+
+(defn- on-subject-verb
+  "A verb that runs `f` [ctx p] on the section the call names."
+  [f]
+  (fn [{:keys [ctx]} params] (on-subject ctx params #(f ctx %))))
+
+(defn- with-ctx
+  "A verb that runs `f` [ctx] or, with `opts-of`, [ctx (opts-of params)]."
+  ([f] (fn [{:keys [ctx]} _] (f ctx)))
+  ([f opts-of] (fn [{:keys [ctx]} params] (f ctx (opts-of params)))))
+
+(declare command-help)
+
+;; stack-up/stack-down/claim/release and the reaper's stacks/reap! take the
+;; one stack lock of ctx's state (stacks/serialized): never concurrent
+(def verbs
+  "Every verb, in the order `help` lists them."
+  [{:verb/name "help" :verb/ctx? false
+    :verb/help "this list"
+    :verb/run (fn [_ _] (r/ok {:commands command-help}))}
+   {:verb/name "status"
+    :verb/help "active sections: services, idle time, reaper countdown, host programs"
+    :verb/run status}
+   {:verb/name "targets"
+    :verb/help "what each configured project offers as a target: services, native profiles and the generated paths it declares but lacks. project=A,B scopes the listing to those projects (default every configured one); a scoped call never reads a project it was not asked about, so an unrelated registered project whose files are gone cannot fail it"
+    :verb/run (with-ctx ops/targets #(str-param % "project"))}
+   {:verb/name "programs"
+    :verb/help "host programs each project declares, how each starts, whether its nREPL answers"
+    :verb/run (with-ctx ops/programs)}
+   {:verb/name "up"
+    :verb/help "start a section alongside the others; refused while processes of a dead docker daemon hold its volumes or ports. target|profile; no_deps (only the named services), wait (until healthy), env {VAR value | VAR {\"pass\": path}}, allow_orphans (go ahead anyway); refused when another live section holds a service it would recreate (other compose files, dir or env), naming the section and its agents, unless allow_shared"
+    :verb/run (starting ops/up-profile!)}
+   {:verb/name "switch"
+    :verb/help "make a section current, stopping what only the previous one needed. same params as up"
+    :verb/run (starting ops/switch-profile!)}
+   {:verb/name "down"
+    :verb/help "remove a section's containers (never volumes), keeping what other sections need; :kept names those and :note says when nothing was removed. target|profile"
+    :verb/run (on-subject-verb #(ops/down-profile! %1 %2 :down))}
+   {:verb/name "stop"
+    :verb/help "stop a section's containers, keeping what other sections need; :kept names those and :note says when nothing was stopped. target|profile"
+    :verb/run (on-subject-verb #(ops/down-profile! %1 %2 :stop))}
+   {:verb/name "restart"
+    :verb/help "restart a section's services in place even when other sections need them; recreate=true recreates the containers (never their depends_on), refused when another live section holds one of them unless allow_shared. A target runs from the section holding its services (its dir, files and env); a recreate's env is remembered by that WHOLE section, so its other services that read a var get it at their next up. target|profile; env; allow_orphans; allow_shared"
+    :verb/run restart}
+   {:verb/name "touch"
+    :verb/help "reset the idle clock. target|profile for one section; none for every active one; project to narrow"
+    :verb/run touch}
+   {:verb/name "ps"
+    :verb/help "what a section needs and which of it runs. target|profile"
+    :verb/run (on-subject-verb ops/ps-profile)}
+   {:verb/name "logs"
+    :verb/help "last log lines of a section. target|profile; tail"
+    :verb/run (fn [{:keys [ctx]} params]
+                (on-subject ctx params #(ops/logs-profile ctx % (or (some-> (param params "tail") long) 100))))}
+   {:verb/name "claim"
+    :verb/help "an agent declares it works on a section; on an active or fully running section it only renews or takes it (never starts or recreates a container), else it brings it up through the same guards as up (refused, naming the holder section and its agents, when that would recreate a service another live section holds); the answer names the shared nREPL per module to drive. target (an active section id, a preset id, or services) | profile | target=stack:<run>; agent (default agent_id); note; ttl_minutes (a wave claim, held whether or not the owner stays in the swarm; needs note). Renew before claim TTL"
+    :verb/run claim}
+   {:verb/name "release"
+    :verb/help "an agent gives up its claim (a wave claim too; agent= names whose claim, and any caller may name any agent: there is no auth); with no claim left the section is reaped after the orphan TTL, or now with stop=true. target (an active section id, a preset id, or services) | profile | target=stack:<run>; agent; stop"
+    :verb/run release}
+   {:verb/name "who"
+    :verb/help "per active section: claims (owner, note, wave?, expires-in-seconds), what the last pass saw using it (claims, agents working in its project, new nREPL connections), when it is reaped; per live agent the sections it works in"
+    :verb/run (with-ctx swarm/who)}
+   {:verb/name "nrepl"
+    :verb/help "which shared nREPL drives a module: path (a file or dir) for the closest one, project to filter, none for all; each with advice"
+    :verb/run (with-ctx swarm/nrepl (fn [params] {:path (str-param params "path")
+                                                  :project (str-param params "project")}))}
+   {:verb/name "reap"
+    :verb/help "run the idle reaper now (usage pass, then reap)"
+    :verb/run (fn [{:keys [tick!]} _] (r/ok (tick!)))}
+   {:verb/name "adopt"
+    :verb/help "take charge of running containers no section owns"
+    :verb/run (fn [{:keys [ctx]} _] (r/ok {:adopted (ops/adopt! ctx)}))}
+   {:verb/name "projects"
+    :verb/help "every compose project on the host"
+    :verb/run (fn [{:keys [ctx]} _]
+                (r/map-ok (ops/projects ctx)
+                          #(config/mark-projects % (get-in ctx [:settings :compose/projects]) (:exists? ctx))))}
+   {:verb/name "flaky"
+    :verb/help "test cases ranked by intermittent failure across recorded suite runs, each :flaky, :regression (failing since a named run and sha), :fixed or :stable. suite; project; limit (default 20)"
+    :verb/run (fn [{:keys [ctx]} params]
+                (flaky/flaky ctx {:suite (str-param params "suite") :project (str-param params "project")}
+                             (flaky-limit params)))}
+   {:verb/name "faults"
+    :verb/help "fault injection on a stack run whose needs go :via :toxiproxy: op add|remove|reset|list (default list); run (run id); proxy (<consumer>.<capability>, see TOXIPROXY_PROXIES); toxic {type latency|timeout|bandwidth|reset_peer|slow_close|limit_data|slicer, attributes {name number}, stream upstream|downstream, toxicity 0..1, name}"
+    :verb/run (fn [{:keys [ctx]} params] (r/bind (faults-request params) #(faults/faults! ctx %)))}
+   {:verb/name "reload"
+    :verb/help "re-read the config"
+    :verb/run (fn [{:keys [reload!]} _] (reload!))}
+   {:verb/name "stack-up"
+    :verb/help "run a stack (:compose/stacks): resolve capabilities, start shared and private instances in order, each waited and health-gated, join them to each consumer's view network hive-<run>-<consumer>, then start the consumers with their wiring env. stack; run (default <stack><6 hex>); wait (default true)"
+    :verb/run (with-ctx stacks/stack-up! stack-opts)}
+   {:verb/name "stack-down"
+    :verb/help "take a stack run down: consumers, view networks, then the instances no other live run or section keeps (never volumes, never what ran before the run). run, or stack for every run of it"
+    :verb/run (with-ctx stacks/stack-down! stack-opts)}
+   {:verb/name "stack-status"
+    :verb/help "stack runs with their instances' and consumers' containers now. stack; run"
+    :verb/run (with-ctx stacks/stack-status stack-opts)}
+   {:verb/name "plan"
+    :verb/help "what stack-up would start, share or find running (terraform-plan style). stack; run"
+    :verb/run plan}
+   {:verb/name "why"
+    :verb/help "explain a failed test: its case, the deepest error span carrying a message (trace store, :compose/tempo-url), the span path from the root, container logs of its run in its time window and the stack plan; written to <state>/runs/<run>/why/<case>.md+.edn. test (case id or suite/project/case); run (default the newest run holding it)"
+    :verb/run why}
+   {:verb/name "test"
+    :verb/help "run the suite x project matrix (:compose/suites): one stack for the union of what the cells need (or the live run named by run), each suite's runner (a container on the projects' view networks, or a host command) with HIVE_RUN_ID, TRACEPARENT and BAGGAGE test.id, JUnit/TAP read from its reports dir; a summary is written to <state>/runs/<run>/summary.edn; down when every cell passed, kept up for inspection when one failed (the reaper TTL still applies). suites=X,Y and projects=A,B (default all); run (default test<6 hex>); keep_up (keep a passing stack up); dry_run (plan and runner specs only, nothing starts); wait (default true); variants=a,b (the :suite/variants to run, each a cell <suite>@<variant>, default all; every selected suite that declares variants must declare each named one, else the call is refused; a suite without variants runs once). The variant env is set on the suite RUNNER only: the stack and its consumers are NOT restarted or re-env'd per variant, so a variant that toggles a service's own flag tests nothing (follow-up 20261123122851-6e29b6f7); skip_fails (a skipped case fails its cell). exit 0 every cell passed, 1 a test failed, 2 something could not run. A cell passes only when its runner exited 0 and its report parsed: an unparsable report is could-not-run; a container suite, or one that declares :suite/reports-dir or :suite/report-format, must leave a report with at least one case unless :suite/report-required? false. Every case is listed with id, status and time; a could-not-run cell carries :reason and, when known, :service"
+    :verb/run (with-ctx suites/test! test-opts)}])
+
+(def command-help
+  "One line per command: what it does and the params it reads."
+  (apply array-map (mapcat (juxt :verb/name :verb/help) verbs)))
+
+(def commands
+  "Every command name, in help order."
+  (mapv :verb/name verbs))
+
+(def table
+  "{command verb}."
+  (into {} (map (juxt :verb/name identity)) verbs))
+
+(defn lookup
+  "The verb named `command`, nil when there is none."
+  [command]
+  (get table command))
