@@ -1,0 +1,11 @@
+[[{"command" "targets"}
+  {:error? false,
+   :body
+   [{"project" "kafka",
+     "always-on" ["kafka"],
+     "profiles" [],
+     "generated" []}
+    {"project" "shop",
+     "always-on" ["api" "db"],
+     "profiles" [],
+     "generated" []}]}]]

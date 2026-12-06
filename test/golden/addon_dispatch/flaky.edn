@@ -1,0 +1,148 @@
+[[{"command" "flaky"}
+  {:error? false,
+   :body
+   {"cases"
+    [{"window"
+      {"runs" 1, "fails" 1, "flips" 0, "flip-rate" 0.0, "trend" "F"},
+      "since" {"run" "ci001", "at" 1795367920010, "status" "failed"},
+      "score" 0.0,
+      "fail-rate" 1.0,
+      "class" "regression",
+      "fails" 1,
+      "project" "shop",
+      "suite" "smoke",
+      "flips" 0,
+      "runs" 1,
+      "case" "smoke/c.bad0",
+      "last" {"run" "ci001", "at" 1795367920010, "status" "failed"},
+      "passes" 0,
+      "skipped" 0}
+     {"window"
+      {"runs" 1, "fails" 0, "flips" 0, "flip-rate" 0.0, "trend" "P"},
+      "score" 0.0,
+      "fail-rate" 0.0,
+      "class" "stable",
+      "fails" 0,
+      "project" "shop",
+      "suite" "smoke",
+      "flips" 0,
+      "runs" 1,
+      "case" "smoke/(run)",
+      "last" {"run" "ci001", "at" 1795367920010, "status" "passed"},
+      "passes" 1,
+      "skipped" 0}
+     {"window"
+      {"runs" 1, "fails" 0, "flips" 0, "flip-rate" 0.0, "trend" "P"},
+      "score" 0.0,
+      "fail-rate" 0.0,
+      "class" "stable",
+      "fails" 0,
+      "project" "shop",
+      "suite" "smoke",
+      "flips" 0,
+      "runs" 1,
+      "case" "smoke/c.ok0",
+      "last" {"run" "ci001", "at" 1795367920010, "status" "passed"},
+      "passes" 1,
+      "skipped" 0}],
+    "total" 3,
+    "classes" {"regression" 1, "stable" 2},
+    "config"
+    {"window" 20, "min-runs" 3, "flip-rate" 0.1, "streak" 3}}}]
+ [{"command" "flaky", "suite" "smoke", "limit" "1"}
+  {:error? false,
+   :body
+   {"cases"
+    [{"window"
+      {"runs" 1, "fails" 1, "flips" 0, "flip-rate" 0.0, "trend" "F"},
+      "since" {"run" "ci001", "at" 1795367920010, "status" "failed"},
+      "score" 0.0,
+      "fail-rate" 1.0,
+      "class" "regression",
+      "fails" 1,
+      "project" "shop",
+      "suite" "smoke",
+      "flips" 0,
+      "runs" 1,
+      "case" "smoke/c.bad0",
+      "last" {"run" "ci001", "at" 1795367920010, "status" "failed"},
+      "passes" 0,
+      "skipped" 0}],
+    "total" 3,
+    "classes" {"regression" 1, "stable" 2},
+    "config" {"window" 20, "min-runs" 3, "flip-rate" 0.1, "streak" 3},
+    "suite" "smoke"}}]
+ [{"command" "flaky", "project" "shop", "limit" 0}
+  {:error? false,
+   :body
+   {"cases"
+    [{"window"
+      {"runs" 1, "fails" 1, "flips" 0, "flip-rate" 0.0, "trend" "F"},
+      "since" {"run" "ci001", "at" 1795367920010, "status" "failed"},
+      "score" 0.0,
+      "fail-rate" 1.0,
+      "class" "regression",
+      "fails" 1,
+      "project" "shop",
+      "suite" "smoke",
+      "flips" 0,
+      "runs" 1,
+      "case" "smoke/c.bad0",
+      "last" {"run" "ci001", "at" 1795367920010, "status" "failed"},
+      "passes" 0,
+      "skipped" 0}],
+    "total" 3,
+    "classes" {"regression" 1, "stable" 2},
+    "config" {"window" 20, "min-runs" 3, "flip-rate" 0.1, "streak" 3},
+    "project" "shop"}}]
+ [{"command" "flaky", "limit" "x"}
+  {:error? false,
+   :body
+   {"cases"
+    [{"window"
+      {"runs" 1, "fails" 1, "flips" 0, "flip-rate" 0.0, "trend" "F"},
+      "since" {"run" "ci001", "at" 1795367920010, "status" "failed"},
+      "score" 0.0,
+      "fail-rate" 1.0,
+      "class" "regression",
+      "fails" 1,
+      "project" "shop",
+      "suite" "smoke",
+      "flips" 0,
+      "runs" 1,
+      "case" "smoke/c.bad0",
+      "last" {"run" "ci001", "at" 1795367920010, "status" "failed"},
+      "passes" 0,
+      "skipped" 0}
+     {"window"
+      {"runs" 1, "fails" 0, "flips" 0, "flip-rate" 0.0, "trend" "P"},
+      "score" 0.0,
+      "fail-rate" 0.0,
+      "class" "stable",
+      "fails" 0,
+      "project" "shop",
+      "suite" "smoke",
+      "flips" 0,
+      "runs" 1,
+      "case" "smoke/(run)",
+      "last" {"run" "ci001", "at" 1795367920010, "status" "passed"},
+      "passes" 1,
+      "skipped" 0}
+     {"window"
+      {"runs" 1, "fails" 0, "flips" 0, "flip-rate" 0.0, "trend" "P"},
+      "score" 0.0,
+      "fail-rate" 0.0,
+      "class" "stable",
+      "fails" 0,
+      "project" "shop",
+      "suite" "smoke",
+      "flips" 0,
+      "runs" 1,
+      "case" "smoke/c.ok0",
+      "last" {"run" "ci001", "at" 1795367920010, "status" "passed"},
+      "passes" 1,
+      "skipped" 0}],
+    "total" 3,
+    "classes" {"regression" 1, "stable" 2},
+    "config"
+    {"window" 20, "min-runs" 3, "flip-rate" 0.1, "streak" 3}}}]]

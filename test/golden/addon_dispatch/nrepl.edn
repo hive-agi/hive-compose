@@ -1,0 +1,45 @@
+[[{"command" "nrepl"}
+  {:error? false,
+   :body
+   {"routes"
+    [{"advice"
+      "no shared nREPL runs for /w/shop/api; start it with compose claim (or up) on a shop target instead of starting a private JVM",
+      "compose-project" "shop",
+      "nrepl-port" 7999,
+      "sections" [],
+      "running?" false,
+      "project" "shop",
+      "id" "repl",
+      "nrepl-ready?" false,
+      "dir" "/w/shop/api",
+      "kind" "deps"}]}}]
+ [{"command" "nrepl", "path" "/w/shop/api/src/x.clj"}
+  {:error? false,
+   :body
+   {"advice"
+    "no shared nREPL runs for /w/shop/api; start it with compose claim (or up) on a shop target instead of starting a private JVM",
+    "compose-project" "shop",
+    "nrepl-port" 7999,
+    "sections" [],
+    "running?" false,
+    "project" "shop",
+    "path" "/w/shop/api/src/x.clj",
+    "id" "repl",
+    "nrepl-ready?" false,
+    "dir" "/w/shop/api",
+    "kind" "deps"}}]
+ [{"command" "nrepl", "project" "shop"}
+  {:error? false,
+   :body
+   {"routes"
+    [{"advice"
+      "no shared nREPL runs for /w/shop/api; start it with compose claim (or up) on a shop target instead of starting a private JVM",
+      "compose-project" "shop",
+      "nrepl-port" 7999,
+      "sections" [],
+      "running?" false,
+      "project" "shop",
+      "id" "repl",
+      "nrepl-ready?" false,
+      "dir" "/w/shop/api",
+      "kind" "deps"}]}}]]

@@ -1,0 +1,70 @@
+[[{"command" "bogus"}
+  {:error? true,
+   :body
+   {"error" "unknown-command",
+    "command" "bogus",
+    "known"
+    ["help"
+     "status"
+     "targets"
+     "programs"
+     "up"
+     "switch"
+     "down"
+     "stop"
+     "restart"
+     "touch"
+     "ps"
+     "logs"
+     "claim"
+     "release"
+     "who"
+     "nrepl"
+     "reap"
+     "adopt"
+     "projects"
+     "flaky"
+     "faults"
+     "reload"
+     "stack-up"
+     "stack-down"
+     "stack-status"
+     "plan"
+     "why"
+     "test"],
+    "hint" "command=help lists what each does"}}]
+ [{"command" ""}
+  {:error? true,
+   :body
+   {"error" "unknown-command",
+    "command" "",
+    "known"
+    ["help"
+     "status"
+     "targets"
+     "programs"
+     "up"
+     "switch"
+     "down"
+     "stop"
+     "restart"
+     "touch"
+     "ps"
+     "logs"
+     "claim"
+     "release"
+     "who"
+     "nrepl"
+     "reap"
+     "adopt"
+     "projects"
+     "flaky"
+     "faults"
+     "reload"
+     "stack-up"
+     "stack-down"
+     "stack-status"
+     "plan"
+     "why"
+     "test"],
+    "hint" "command=help lists what each does"}}]]

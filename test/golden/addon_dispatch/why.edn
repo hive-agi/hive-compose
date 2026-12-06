@@ -1,0 +1,46 @@
+[[{"command" "why", "test" "nope"}
+  {:error? true,
+   :body
+   {"error" "unknown-test",
+    "test" "nope",
+    "known" ["smoke/shop/smoke/c.bad0"],
+    "hint"
+    "test=<case id> or <suite>/<project>/<case id>; run=<run> narrows"}}]
+ [{"command" "why", "test" "smoke/shop/c.bad0", "run" "ci001"}
+  {:error? false,
+   :body
+   {"window" [1795367920000 1795367920010],
+    "cell"
+    {"id" "smoke", "project" "shop", "status" "failed", "exit" 1},
+    "run" "ci001",
+    "files"
+    {"md" "<dir>/runs/ci001/why/smoke_c.bad0.md",
+     "edn" "<dir>/runs/ci001/why/smoke_c.bad0.edn"},
+    "summary" "c.bad0 failed: x",
+    "test-id" "c.bad0",
+    "case"
+    {"id" "smoke/c.bad0",
+     "name" "bad0",
+     "classname" "c",
+     "status" "failed",
+     "message" "x",
+     "time-s" nil},
+    "logs" {},
+    "plan"
+    {"run" "ci001",
+     "stack" "test-ci001",
+     "status" "up",
+     "started-at" 1795367920000,
+     "instances"
+     {"kafka/kafka"
+      {"compose-project" "kafka",
+       "shared?" true,
+       "services" {"kafka" {"state" "running", "health" "healthy"}}}},
+     "consumers"
+     {"shop"
+      {"compose-project" "shop-ci001",
+       "services"
+       {"api" {"state" "running", "health" "healthy"},
+        "db" {"state" "running", "health" "healthy"}}}}},
+    "traces" [],
+    "span-path" []}}]]

@@ -1,0 +1,126 @@
+[[{"command" "test",
+   "suites" "smoke",
+   "projects" "shop",
+   "run" "dry001",
+   "dry_run" true}
+  {:error? false,
+   :body
+   {"run" "dry001",
+    "stack" "test-dry001",
+    "dry-run?" true,
+    "reused?" false,
+    "cells" [{"id" "smoke", "project" "shop"}],
+    "plan"
+    {"stack" "test-dry001",
+     "run" "dry001",
+     "instances"
+     [{"instance" "kafka/kafka",
+       "capability" "kafka",
+       "mode" "shared",
+       "compose-project" "kafka",
+       "state" "to-start",
+       "running" [],
+       "to-start" ["kafka"],
+       "consumers" ["shop"]}],
+     "consumers"
+     [{"consumer" "shop",
+       "network" "hive-dry001-shop",
+       "attach" [{"instance" "kafka/kafka", "aliases" ["kafka"]}]}],
+     "summary"
+     {"instances" 1,
+      "shared" 1,
+      "private" 0,
+      "running" 0,
+      "partial" 0,
+      "to-start" 1}},
+    "text"
+    "Stack test-dry001, run dry001: 1 instances (1 shared, 0 private), 0 running, 0 partial, 1 to start.\n  + kafka/kafka shared  kafka    to-start +kafka\nConsumers:\n  shop -> hive-dry001-shop <- kafka/kafka as kafka\n\nkafka/kafka  no mem cap\ntotal capped memory 0b\nnot in the total (no mem cap): kafka/kafka",
+    "runners"
+    [{"command" "make e2e",
+      "reports-dir" "<dir>/runs/dry001/smoke/shop/reports",
+      "cell" {"id" "smoke", "project" "shop"},
+      "run" "dry001",
+      "timeout-ms" 1800000,
+      "runner" "command",
+      "test-id" "smoke/shop",
+      "trace-id" "<trace-id>",
+      "env"
+      {"BAGGAGE" "test.id=smoke%2Fshop",
+       "HIVE_REPORTS_DIR" "<dir>/runs/dry001/smoke/shop/reports",
+       "HIVE_RUN_ID" "dry001",
+       "HIVE_SUITE_ID" "smoke",
+       "HIVE_TEST_ID_PREFIX" "smoke/shop/",
+       "TRACEPARENT" "00-<trace-id>-<span-id>-01"},
+      "verdict-policy" {"report-required?" false, "skip-fails?" false},
+      "report-format" "auto"}]}}]
+ [{"command" "test",
+   "suites" "smoke",
+   "run" "ci001",
+   "keep_up" "false",
+   "skip_fails" false}
+  {:error? false,
+   :body
+   {"hint"
+    "the stack stays up for inspection (failed); stack-down run=ci001 releases it, the reaper after its TTL",
+    "run" "ci001",
+    "summary"
+    {"failures"
+     [{"id" "smoke",
+       "project" "shop",
+       "status" "failed",
+       "exit" 1,
+       "reason" "failed",
+       "cases" ["smoke/c.bad0"]}],
+     "failed" 1,
+     "duration-ms" 10,
+     "error" 0,
+     "cases" {"passed" 1, "failed" 1, "error" 0, "skipped" 0},
+     "by-suite" {"smoke" {"failed" 1}},
+     "cells" 1,
+     "by-project" {"shop" {"failed" 1}},
+     "passed" 0},
+    "reused?" false,
+    "status" "failed",
+    "summary-file" "<dir>/runs/ci001/summary.edn",
+    "cells"
+    [{"recorded"
+      {"run" "ci001", "suite" "smoke", "appended" 3, "project" "shop"},
+      "output" ["exit 1"],
+      "reports-dir" "<dir>/runs/ci001/smoke/shop/reports",
+      "project" "shop",
+      "duration-ms" 10,
+      "id" "smoke",
+      "started-at" 1795367920000,
+      "status" "failed",
+      "test-id" "smoke/shop",
+      "trace-id" "<trace-id>",
+      "finished-at" 1795367920010,
+      "reason" "failed",
+      "exit" 1,
+      "report"
+      {"format" "junit",
+       "totals" {"passed" 1, "failed" 1, "error" 0, "skipped" 0},
+       "cases"
+       [{"id" "smoke/c.ok0", "status" "passed", "time-s" nil}
+        {"id" "smoke/c.bad0", "status" "failed", "time-s" nil}],
+       "failed-cases"
+       [{"id" "smoke/c.bad0",
+         "name" "bad0",
+         "classname" "c",
+         "status" "failed",
+         "time-s" nil,
+         "message" "x",
+         "output" nil}]},
+      "cap" {"mode" "none"}}],
+    "data-phases"
+    [{"phase" "before-suite", "ok?" true}
+     {"phase" "after", "ok?" true}],
+    "exit" 1,
+    "stack-kept?" true,
+    "stack" "test-ci001"}}]
+ [{"command" "test", "suites" "nope", "run" "ci002"}
+  {:error? true,
+   :body
+   {"error" "unknown-names",
+    "message" "unknown suites: nope",
+    "suites" ["nope"]}}]]
