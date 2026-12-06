@@ -1,19 +1,24 @@
 (ns hive-compose.boundary.files
   "The two files the addon reads and writes: the profiles file and the state
    file holding the active map."
-  (:require [clojure.edn :as edn]
-            [clojure.java.io :as io]
+  (:require [clojure.java.io :as io]
             [hive-compose.promote.sync :as sync]
+            [hive-di.file :as di-file]
             [hive-dsl.result :as r])
   (:import (java.nio.file CopyOption Files StandardCopyOption)))
 
 ;; SPDX-License-Identifier: MIT
 
-(defn- read-edn [path category absent]
-  (let [f (io/file path)]
-    (if (.exists f)
-      (r/try-effect* category (edn/read-string (slurp f)))
-      (r/ok absent))))
+(defn- read-edn
+  "Result of the EDN file at `path`, read by `hive-di.file/read-edn`. What
+   hive-di does not carry stays here: `absent` for a missing file (hive-di
+   answers nil for all) and `category` for a failed read (hive-di answers
+   :io/edn-read)."
+  [path category absent]
+  (if (.exists (io/file path))
+    (let [res (di-file/read-edn path)]
+      (if (r/err? res) (assoc res :error category) res))
+    (r/ok absent)))
 
 (defn read-profiles
   "Result<profiles-or-nil> from the EDN profiles file at `path`."
