@@ -52,6 +52,30 @@
         (is (= #{"dc/escala"} (set (keys (:active (:ok (files/load-state path)))))))
         (is (nil? (get-in @(:state old) [:active "dc/api"])))))))
 
+(deftest a-second-writer-saving-no-runs-keeps-the-live-run
+  ;; card 20261123154055-78bb6d45: an instance whose live state lost the run
+  ;; (a hot remount, a stale ctx) saves `:stacks {}`; only a tombstone removes it
+  (let [path (temp-path)
+        old (instance path)
+        run {:stack/id "shop" :run "shoprun1" :started-at 10 :last-touch 10
+             :claims {"ling-1" {:since 10 :seen 10}}}]
+    (swap! (:state old) assoc-in [:stacks "shoprun1"] run)
+    (is (r/ok? (save! old path)))
+    (let [new (instance path)]
+      (testing "the second writer saves :stacks {} without a tombstone"
+        (swap! (:state new) assoc :stacks {})
+        (is (r/ok? (save! new path)))
+        (is (= run (get-in (:ok (files/load-state path)) [:stacks "shoprun1"])) "the file keeps the run")
+        (is (= run (get-in @(:state new) [:stacks "shoprun1"])) "and the second writer gets it back"))
+      (testing "the owner takes it down and buries it; the stale writer cannot revive it"
+        (swap! (:state old) #(-> % (update :stacks dissoc "shoprun1")
+                                 (assoc :stack-tombstones {"shoprun1" {:at 20 :by "old" :reason :stack-down}})))
+        (is (r/ok? (save! old path)))
+        (is (r/ok? (save! new path)))
+        (is (not (contains? (:stacks (:ok (files/load-state path))) "shoprun1")))
+        (is (not (contains? (:stacks @(:state new)) "shoprun1")))
+        (is (= "old" (get-in (:ok (files/load-state path)) [:stack-tombstones "shoprun1" :by])))))))
+
 (deftest unreadable-file-is-overwritten
   (let [path (temp-path)
         inst (instance path)]
