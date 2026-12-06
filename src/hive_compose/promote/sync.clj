@@ -81,12 +81,14 @@
   (* 7 24 60 60 1000))
 
 (defn buried?
-  "True when tombstone `t` covers run entry `e`: the run started before the
-   tombstone was written. A run started at or after it (the same run id up
-   again) is not covered: keeping a dead entry costs less than losing a live
-   run."
+  "True when tombstone `t` covers run entry `e`: the run started no later
+   than the tombstone was written. A down always follows the start of the run
+   it takes down, so a tombstone written in the same millisecond as that start
+   (a coarse or fixed clock) covers it. A run started after it (the same run
+   id up again) is not covered: keeping a dead entry costs less than losing a
+   live run."
   [t e]
-  (boolean (and t (< (:started-at e 0) (:at t 0)))))
+  (boolean (and t (<= (:started-at e 0) (:at t 0)))))
 
 (defn compact-tombstones
   "`tombs` without the tombstones older than `ttl-ms` at `now`."
