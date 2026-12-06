@@ -1,0 +1,12 @@
+[[{"command" "stop", "profile" "api"}
+  {:error? false,
+   :body
+   {"id" "api",
+    "project" "shop",
+    "action" "stop",
+    "services" ["api" "db"],
+    "ok?" true,
+    "out" ""}}]
+ [{"command" "stop"}
+  {:error? true,
+   :body {"error" "missing-param", "param" "profile or target"}}]]

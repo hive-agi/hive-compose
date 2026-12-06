@@ -115,6 +115,20 @@
         (is (empty? (stub/networks (e c))))
         (is (empty? (:stacks @(:state c))))))))
 
+(deftest a-down-buries-the-run
+  ;; card 20261123154055-78bb6d45: the merge removes a run only for its tombstone
+  (let [c (ctx)
+        run (get-in (stacks/stack-up! c {:stack "shop"}) [:ok :run])]
+    (reset! (:clock c) 42)
+    (is (r/ok? (stacks/stack-down! c {:run run})))
+    (is (= {:at 42 :reason :stack-down} (select-keys (get-in @(:saved c) [:stack-tombstones run]) [:at :reason]))
+        "the tombstone is persisted with the down")
+    (testing "a later down compacts tombstones past the bound"
+      (let [run2 (get-in (stacks/stack-up! c {:stack "shop"}) [:ok :run])]
+        (reset! (:clock c) (+ 42 (* 8 24 60 minute)))
+        (is (r/ok? (stacks/stack-down! c {:run run2})))
+        (is (= #{run2} (set (keys (:stack-tombstones @(:state c))))))))))
+
 (deftest without-wait-nothing-is-gated
   (let [c (ctx)]
     (stub/health! (e c) "pg" "db" :starting)

@@ -75,6 +75,8 @@
   [st]
   (cond-> {:active (or (:active st) {}) :current (:current st)}
     (contains? st :stacks) (assoc :stacks (or (:stacks st) {}))
+    ;; per-run tombstones: the only way a run leaves the merge (promote.sync)
+    (contains? st :stack-tombstones) (assoc :stack-tombstones (or (:stack-tombstones st) {}))
     (contains? st :preexisting) (assoc :preexisting (or (:preexisting st) {}))))
 
 (defn sync-state!

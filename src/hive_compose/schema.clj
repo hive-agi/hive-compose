@@ -527,6 +527,18 @@
   {:run "hive.run" :stack "hive.stack" :instance "hive.instance" :consumer "hive.consumer"})
 
 
+(def GeneratedPath
+  "A path a project's compose file needs but does not contain: something
+   outside the checkout generates it (a build, a fixture dump, a download).
+   `:generated/path` is relative to the project dir (or absolute);
+   `:generated/generator` says what produces it and
+   `:generated/manifest` where that producer is declared, so a preflight can
+   name the fix without ever creating the path itself."
+  [:map
+   [:generated/path [:string {:min 1}]]
+   [:generated/generator {:optional true} [:string {:min 1}]]
+   [:generated/manifest {:optional true} [:string {:min 1}]]])
+
 (def Project
   "Where a compose project lives. Its YAML is the source of truth: sections are
    resolved from its services, native profiles and depends_on. `:project/programs`
@@ -548,6 +560,7 @@
     [:project/ttl-minutes {:optional true} [:int {:min 1}]]
     [:project/idle-action {:optional true} IdleAction]
     [:project/activity {:optional true} Activity]
+    [:project/generated {:optional true} [:vector GeneratedPath]]
     [:project/provides {:optional true} Provides]
     [:project/needs {:optional true} Needs]]
    [:fn {:error/message "a project with :project/compose? false needs one or more :project/programs, none with :program/with"}
