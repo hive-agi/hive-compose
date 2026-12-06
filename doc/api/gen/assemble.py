@@ -153,7 +153,21 @@ components["StatusResult"] = obj({"ok?": B,
     "config": {"type": "object", "additionalProperties": obj({"compose-project": S, "ok?": B, "error": {"type": "object"}})},
     "current": nullable(S), "projects": arr(S), "profiles": arr(ref("StatusRow")), "problem": S,
     "last-pass": nullable(ref("ReaperPass"))}, ["ok?", "config", "projects", "profiles"], desc="ops/status + :last-pass")
-components["TargetsResult"] = arr(obj({"project": S, "always-on": arr(S), "profiles": arr(S)}, ["project", "always-on", "profiles"]))
+# promote.config/generated-missing: a :project/generated path the checkout does not contain.
+# The RUNTIME row (not the config declaration, which is GeneratedPath): reason is the unqualified
+# 'generated-missing' on the wire (clojure.data.json drops the namespace), path is the RESOLVED
+# absolute path, and generator/manifest appear only when the config declares them.
+components["GeneratedProblem"] = obj({"reason": {"enum": ["generated-missing"]}, "project": S, "path": S,
+    "generator": S, "manifest": S}, ["reason", "project", "path"],
+    desc="promote.config/generated-missing: a declared generated path that is not there, with what generates it and where that is declared; the path is reported, never created")
+components["TargetsResult"] = arr(obj({
+    "project": S, "always-on": arr(S), "profiles": arr(S),
+    "generated": {"description": "every :project/generated entry that is missing (always present, empty when none)",
+                  **arr(ref("GeneratedProblem"))},
+    "problem": {"description": "the project's dir/compose-file preflight result; absent when there is none",
+                **ref("ProjectProblem")}},
+    ["project", "always-on", "profiles"],
+    desc="ops/targets: what can be named as a target in each configured compose project, plus the generated paths each declares and whether they are there"))
 components["ProgramsResult"] = arr(obj({"project": S, "id": S, "dir": S, "with": arr(S), "running?": B, "kind": S,
     "command": {"anyOf": [S, arr(S)]}, "nrepl-port": I, "error": ref("ErrorEnvelope"), "pid": I, "log": S, "alive?": B,
     "nrepl-ready?": B}, ["project", "id", "dir", "with", "running?"]))
