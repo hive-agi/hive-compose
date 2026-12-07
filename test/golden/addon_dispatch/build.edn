@@ -1,0 +1,17 @@
+[[{"command" "build", "profile" "nope"}
+  {:error? true,
+   :body
+   {"error" "unknown-profile",
+    "profile" "nope",
+    "known" ["api" "blog"]}}]
+ [{"command" "build"}
+  {:error? true,
+   :body {"error" "missing-param", "param" "profile or target"}}]
+ [{"command" "build", "profile" "api", "services" "zzz"}
+  {:error? true,
+   :body
+   {"error" "unknown-names",
+    "param" "services",
+    "services" ["zzz"],
+    "known" ["api" "db"],
+    "message" "not a service of this section: zzz"}}]]
