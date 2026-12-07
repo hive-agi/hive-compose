@@ -10,6 +10,7 @@
    `on-effective`, `on-section`). `hive-compose.addon/dispatch` is lookup,
    call, and the unknown-command error."
   (:require [clojure.string :as str]
+            [hive-compose.pipeline.build :as build]
             [hive-compose.pipeline.faults :as faults]
             [hive-compose.pipeline.flaky :as flaky]
             [hive-compose.pipeline.ops :as ops]
@@ -20,6 +21,7 @@
             [hive-compose.pipeline.suites :as suites]
             [hive-compose.pipeline.swarm :as swarm]
             [hive-compose.pipeline.why :as why]
+            [hive-compose.promote.build :as build-law]
             [hive-compose.promote.config :as config]
             [hive-compose.promote.env :as env]
             [hive-compose.promote.profile :as profile]
@@ -199,6 +201,8 @@
 
 (defn- status [{:keys [ctx state]} _]
   (r/ok (cond-> (assoc (ops/status ctx) :last-pass (:last-pass state))
+          ;; a build outlives a caller's timeout: say what still runs
+          (seq (build/running)) (assoc :builds (build/running))
           (:api state) (assoc :api (:api state)))))
 
 (defn- starting
@@ -302,6 +306,17 @@
    {:verb/name "restart"
     :verb/help "restart a section's services in place even when other sections need them; recreate=true recreates the containers (never their depends_on), refused when another live section holds one of them unless allow_shared. A target runs from the section holding its services (its dir, files and env); a recreate's env is remembered by that WHOLE section, so its other services that read a var get it at their next up. target|profile; env; allow_orphans; allow_shared"
     :verb/run restart}
+   {:verb/name "build"
+    :verb/help "build a section's images with the section's effective compose inputs (the dir, files and env an up of it runs with; a target runs from the section holding its services) under its compose project name, so the tags are the ones the project's containers run (<project>-<service> or the service's image:), never <checkout-dir>-<service>. Creates, recreates and stops no container itself, but compose's up recreates a container whose image changed: the next up (also a claim start or a reaper re-up) of any section holding a rebuilt service recreates it with the new image. :running-old-image names those sections with their agents (only services whose image id the build changed); an up by a section that is not the only holder of such a service is refused (held-by-another-section, reason image-changed) unless allow_shared; a live isolated run that pinned the old id refuses new joins with image-changed. An isolated run's section never builds. Builds of one compose project run one at a time (a second call is refused with build-busy; status lists running builds). target|profile; services=a,b (default every service of the section's closure that declares build:; one not in the section is unknown-names, one with no build: invalid-param); no_cache; pull. Answers built [{service image id}], project, dir, duration-ms; a failed build is build-failed with the failing service and the last lines of the build output"
+    ;; a build runs with the inputs an up of the section would (its dir,
+    ;; files, env and compose project; a target from its holder) and
+    ;; creates no container, so no ownership or orphan guard
+    :verb/run (fn [{:keys [ctx]} params]
+                (on-effective ctx params
+                              (fn [p _ _]
+                                (build/build! ctx p {:services (build-law/parse-services (param params "services"))
+                                                     :no-cache? (flag params "no_cache")
+                                                     :pull? (flag params "pull")}))))}
    {:verb/name "touch"
     :verb/help "reset the idle clock. target|profile for one section; none for every active one; project to narrow"
     :verb/run touch}
