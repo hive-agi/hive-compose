@@ -1,24 +1,43 @@
 (ns hive-compose.boundary.files
   "The two files the addon reads and writes: the profiles file and the state
    file holding the active map."
-  (:require [clojure.edn :as edn]
-            [clojure.java.io :as io]
+  (:require [clojure.java.io :as io]
             [hive-compose.promote.sync :as sync]
+            [hive-di.file :as di-file]
             [hive-dsl.result :as r])
   (:import (java.nio.file CopyOption Files StandardCopyOption)))
 
 ;; SPDX-License-Identifier: MIT
 
-(defn- read-edn [path category absent]
-  (let [f (io/file path)]
-    (if (.exists f)
-      (r/try-effect* category (edn/read-string (slurp f)))
-      (r/ok absent))))
+(defn- read-edn
+  "Result of the EDN file at `path`, read by `hive-di.file/read-edn`. What
+   hive-di does not carry stays here: `absent` for a missing file (hive-di
+   answers nil for all) and `category` for a failed read (hive-di answers
+   :io/edn-read)."
+  [path category absent]
+  (if (.exists (io/file path))
+    (let [res (di-file/read-edn path)]
+      (if (r/err? res) (assoc res :error category) res))
+    (r/ok absent)))
 
 (defn read-profiles
   "Result<profiles-or-nil> from the EDN profiles file at `path`."
   [path]
   (read-edn path :compose/profiles-unreadable nil))
+
+(defn path-state
+  "The filesystem's answer for `path` (the preflight's existence port,
+   `hive-compose.promote.config/Exists`): :present, :missing, or :unknown
+   when it cannot tell (permission denied, an IO or security error). Never
+   throws."
+  [path]
+  (try
+    (let [p (.toPath (io/file path))
+          no-opts (make-array java.nio.file.LinkOption 0)]
+      (cond (Files/exists p no-opts) :present
+            (Files/notExists p no-opts) :missing
+            :else :unknown))
+    (catch Exception _ :unknown)))
 
 (defn load-state
   "Result<{:active .. :current ..}> from the state file at `path`."
@@ -61,6 +80,8 @@
   [st]
   (cond-> {:active (or (:active st) {}) :current (:current st)}
     (contains? st :stacks) (assoc :stacks (or (:stacks st) {}))
+    ;; per-run tombstones: the only way a run leaves the merge (promote.sync)
+    (contains? st :stack-tombstones) (assoc :stack-tombstones (or (:stack-tombstones st) {}))
     (contains? st :preexisting) (assoc :preexisting (or (:preexisting st) {}))))
 
 (defn sync-state!

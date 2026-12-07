@@ -24,7 +24,9 @@
    :status :up|:partial :claims {agent Claim} :orphaned-at ms}. What ran
    before the runs is global, not per run: `:preexisting {provider-project
    #{service}}` beside `:stacks` (`run/mark-preexisting`,
-   `run/reconcile-preexisting`).
+   `run/reconcile-preexisting`). A run taken down leaves a tombstone
+   `:stack-tombstones {run {:at :by :reason}}` in the same swap; the state
+   merge drops a run only for it (`promote.sync`), compacted after a week.
 
    stack-up!, stack-down!, reap!, claim! and release-claim! are serialized
    on one lock per state: the monitor of the context's state atom (a
@@ -41,6 +43,7 @@
             [hive-compose.promote.stack :as stack]
             [hive-compose.promote.stack-run :as run]
             [hive-compose.promote.swarm :as sw]
+            [hive-compose.promote.sync :as sync]
             [hive-compose.promote.target :as target]
             [hive-compose.promote.wiring :as wiring]
             [hive-compose.schema :as schema]
@@ -52,8 +55,25 @@
 
 (def claim-prefix "stack:")
 
+(def default-claim-ttl-minutes
+  "Length a claim holds when the settings name no :compose/claim-ttl-minutes:
+   the default `hive-compose.promote.config/defaults` carries, read from
+   there, never a second literal to drift from it."
+  (:compose/claim-ttl-minutes config/defaults))
+
+(defn claim-ttl-ms
+  "The claim TTL `settings` decide, in milliseconds: :compose/claim-ttl-minutes,
+   else `default-claim-ttl-minutes`. ONE reading, shared by claim!,
+   claim-exclusive!, the reaper's idle test and what stack-status shows, so
+   none of them can disagree about when a claim is live."
+  [settings]
+  (* 60000 (or (:compose/claim-ttl-minutes settings) default-claim-ttl-minutes)))
+
+(m/=> claim-ttl-ms [:=> [:cat :map] :int])
+
+
 (defn- persist! [{:keys [state save!]}]
-  (when save! (save! (select-keys @state [:active :current :stacks :preexisting]))))
+  (when save! (save! (select-keys @state [:active :current :stacks :preexisting :stack-tombstones]))))
 
 (defn- now [ctx] ((:now ctx)))
 
@@ -488,6 +508,11 @@
                 (constantly step))
       :else (r/ok step))))
 
+(def ^:private tombstone-writer
+  "Who a tombstone names: this JVM, so a tombstone read back from the state
+   file says which process took the run down."
+  (str "hive-compose pid " (.pid (java.lang.ProcessHandle/current))))
+
 (defn- down-run!
   "Result<report>: run `rid` taken down: its release planned against the
    state, the IO done and the entry dropped. Called under the stack lock
@@ -502,7 +527,12 @@
         released (mapv #(release-instance! ctx engine sp %) steps)
         errors (vec (filter r/err? (concat consumers nets released)))]
     (if (empty? errors)
-      (do (swap! (:state ctx) update :stacks dissoc rid)
+      ;; the entry leaves with its tombstone in ONE swap: the state merge
+      ;; drops a run only for a tombstone, never for its absence
+      (do (swap! (:state ctx) #(-> %
+                                   (update :stacks dissoc rid)
+                                   (update :stack-tombstones sync/bury rid {:by tombstone-writer :reason :stack-down}
+                                           (now ctx) sync/default-tombstone-ttl-ms)))
           (persist! ctx)
           (r/ok {:run rid :stack (:stack/id e)
                  :consumers (mapv :ok consumers)
@@ -634,8 +664,8 @@
   [ctx rid agent {:keys [note seen prefix]}]
   (serialized ctx
     (let [t (now ctx)
-          ;; the claim TTL as `ttls` (below) reads it
-          ttl (* 60000 (or (:compose/claim-ttl-minutes (:settings ctx)) 30))
+          ;; the one claim TTL the settings decide, as the reaper reads it
+          ttl (claim-ttl-ms (:settings ctx))
           verdict (atom nil)]
       (swap! (:state ctx)
              (fn [st]
@@ -756,7 +786,7 @@
 (defn- ttls [settings]
   {:ttl-ms (* 60000 (or (:compose/default-ttl-minutes settings) 60))
    :orphan-ttl-ms (* 60000 (or (:compose/orphan-ttl-minutes settings) (:compose/default-ttl-minutes settings) 60))
-   :claim-ttl-ms (* 60000 (or (:compose/claim-ttl-minutes settings) (:compose/claim-ttl-minutes config/defaults)))})
+   :claim-ttl-ms (claim-ttl-ms settings)})
 
 (defn- down-row [ctx rid extra]
   (let [x (try (stack-down! ctx {:run rid})

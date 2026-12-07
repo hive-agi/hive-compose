@@ -85,6 +85,8 @@
    nothing shared costs no image read."
   [ctx p mode recreate?]
   (if (or (and (= :restart mode) (not recreate?))
+          ;; no compose project: it recreates no container
+          (false? (:profile/compose? p))
           (not (others-hold-anything? ctx p)))
     (r/ok {:conflicts []})
     (r/let-ok [services (touched ctx p mode)]
