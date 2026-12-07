@@ -1,0 +1,93 @@
+{:since "2026-12-07"
+ :thresholds {:arity 4, :body-loc 48, :cyclomatic 9, :nesting-depth 6, :rebinding 0}
+ :functions
+ {"src/hive_compose/adapter/cli.clj::act" {:arity 5}
+  "src/hive_compose/adapter/cli.clj::connect-one" {:arity 5}
+  "src/hive_compose/adapter/cli.clj::run" {:arity 6}
+  "src/hive_compose/adapter/cli.clj::spawn" {:arity 6}
+  "src/hive_compose/adapter/exec.clj::run-with-env" {:arity 5}
+  "src/hive_compose/adapter/http.clj::start!" {:nesting-depth 7}
+  "src/hive_compose/adapter/suite_runner.clj::run-container!" {:cyclomatic 12, :nesting-depth 8}
+  "src/hive_compose/addon.clj::build-ctx" {:cyclomatic 16}
+  "src/hive_compose/addon.clj::tick!" {:rebinding 1}
+  "src/hive_compose/addon.clj::tool" {:body-loc 70}
+  "src/hive_compose/api.clj::host-part" {:rebinding 1}
+  "src/hive_compose/api.clj::route*" {:cyclomatic 11}
+  "src/hive_compose/boundary/history.clj::append-rows!" {:nesting-depth 7}
+  "src/hive_compose/boundary/report.clj::safe-reports-dir" {:cyclomatic 11}
+  "src/hive_compose/boundary/runs.clj::file-slug" {:rebinding 1}
+  "src/hive_compose/boundary/runs.clj::write-bundle!" {:arity 5}
+  "src/hive_compose/pipeline/build.clj::run-build!" {:arity 5}
+  "src/hive_compose/pipeline/ops.clj::adopt!" {:body-loc 55}
+  "src/hive_compose/pipeline/ops.clj::bring-up!" {:arity 6}
+  "src/hive_compose/pipeline/ops.clj::effective-subject" {:body-loc 53, :cyclomatic 11}
+  "src/hive_compose/pipeline/ops.clj::holder-of" {:arity 5}
+  "src/hive_compose/pipeline/ops.clj::resolve-target" {:cyclomatic 10}
+  "src/hive_compose/pipeline/ops.clj::section-subject" {:cyclomatic 11}
+  "src/hive_compose/pipeline/ops.clj::status" {:body-loc 52}
+  "src/hive_compose/pipeline/ops.clj::targets" {:nesting-depth 7}
+  "src/hive_compose/pipeline/ownership.clj::guarded" {:arity 6, :cyclomatic 11}
+  "src/hive_compose/pipeline/stacks.clj::attach-extra!" {:arity 5, :nesting-depth 8}
+  "src/hive_compose/pipeline/stacks.clj::claim-exclusive!" {:cyclomatic 14}
+  "src/hive_compose/pipeline/stacks.clj::claim-run!" {:arity 6}
+  "src/hive_compose/pipeline/stacks.clj::detach-extra!" {:nesting-depth 7}
+  "src/hive_compose/pipeline/stacks.clj::stack-up!" {:body-loc 51}
+  "src/hive_compose/pipeline/stacks.clj::up-consumer!" {:arity 6}
+  "src/hive_compose/pipeline/stacks.clj::up-instance!" {:arity 5}
+  "src/hive_compose/pipeline/suites.clj::cell-error" {:arity 5}
+  "src/hive_compose/pipeline/suites.clj::cell-spec" {:arity 5}
+  "src/hive_compose/pipeline/suites.clj::finish!" {:body-loc 57, :cyclomatic 20}
+  "src/hive_compose/pipeline/suites.clj::run-cell!" {:body-loc 56, :cyclomatic 14, :rebinding 1}
+  "src/hive_compose/pipeline/suites.clj::run-cells!" {:cyclomatic 13}
+  "src/hive_compose/pipeline/suites.clj::test!" {:body-loc 115, :cyclomatic 19, :nesting-depth 8}
+  "src/hive_compose/pipeline/swarm.clj::claim-locked!" {:body-loc 79, :cyclomatic 17, :nesting-depth 7}
+  "src/hive_compose/pipeline/swarm.clj::observe!" {:body-loc 89, :cyclomatic 27}
+  "src/hive_compose/pipeline/swarm.clj::route" {:arity 5, :cyclomatic 15}
+  "src/hive_compose/pipeline/why.clj::fetch-logs" {:arity 5}
+  "src/hive_compose/pipeline/why.clj::why!" {:rebinding 1}
+  "src/hive_compose/promote/build.clj::parse-services" {:rebinding 1}
+  "src/hive_compose/promote/capability.clj::error-message" {:cyclomatic 10}
+  "src/hive_compose/promote/capability.clj::instance" {:arity 7}
+  "src/hive_compose/promote/capability.clj::resolve-unit" {:cyclomatic 12}
+  "src/hive_compose/promote/config.clj::project-preflight" {:cyclomatic 10}
+  "src/hive_compose/promote/config.clj::settings" {:rebinding 1}
+  "src/hive_compose/promote/data.clj::command-step" {:arity 5}
+  "src/hive_compose/promote/data.clj::pair-steps" {:cyclomatic 10}
+  "src/hive_compose/promote/data.clj::removes-volumes?" {:cyclomatic 12}
+  "src/hive_compose/promote/data.clj::sql-step" {:arity 6}
+  "src/hive_compose/promote/faults.clj::proxy-of" {:arity 5}
+  "src/hive_compose/promote/faults.clj::toxic" {:cyclomatic 15}
+  "src/hive_compose/promote/fixture_evidence.clj::->evidence-run" {:body-loc 66}
+  "src/hive_compose/promote/fixture_evidence.clj::observation" {:body-loc 49, :rebinding 2}
+  "src/hive_compose/promote/fixture_evidence.clj::trace-joins" {:body-loc 51, :rebinding 1}
+  "src/hive_compose/promote/flaky.clj::classify" {:cyclomatic 10}
+  "src/hive_compose/promote/pack.clj::pack" {:body-loc 60, :cyclomatic 11, :nesting-depth 9}
+  "src/hive_compose/promote/plan.clj::down-release" {:arity 5}
+  "src/hive_compose/promote/plan.clj::kept-by" {:arity 5}
+  "src/hive_compose/promote/plan.clj::switch-releases" {:arity 5}
+  "src/hive_compose/promote/report.clj::attach" {:rebinding 1}
+  "src/hive_compose/promote/report.clj::fold-level" {:cyclomatic 15}
+  "src/hive_compose/promote/report.clj::parse-tap" {:cyclomatic 12}
+  "src/hive_compose/promote/resources.clj::consumer-caps" {:arity 6}
+  "src/hive_compose/promote/resources.clj::flag-key" {:rebinding 1}
+  "src/hive_compose/promote/stack.clj::plan-consumer" {:arity 5}
+  "src/hive_compose/promote/stack.clj::plan-instance" {:arity 7}
+  "src/hive_compose/promote/stack.clj::stack-plan" {:body-loc 85, :cyclomatic 15, :nesting-depth 8}
+  "src/hive_compose/promote/stack_run.clj::consumer-spec" {:arity 8}
+  "src/hive_compose/promote/stack_run.clj::mark-preexisting" {:arity 5}
+  "src/hive_compose/promote/stack_run.clj::reconcile-preexisting" {:arity 5}
+  "src/hive_compose/promote/stack_run.clj::run-id" {:rebinding 1}
+  "src/hive_compose/promote/suite.clj::cell-verdict" {:cyclomatic 22}
+  "src/hive_compose/promote/suite.clj::expand-matrix" {:body-loc 80, :cyclomatic 19, :rebinding 1}
+  "src/hive_compose/promote/suite.clj::runner-spec" {:body-loc 132, :cyclomatic 23}
+  "src/hive_compose/promote/swarm.clj::claim-end" {:arity 5}
+  "src/hive_compose/promote/swarm.clj::claim-live?" {:arity 5}
+  "src/hive_compose/promote/sync.clj::bury" {:arity 5}
+  "src/hive_compose/promote/trace.clj::any-value" {:cyclomatic 11}
+  "src/hive_compose/promote/why.clj::bundle" {:rebinding 1}
+  "src/hive_compose/promote/why.clj::parse-ts" {:rebinding 1}
+  "src/hive_compose/promote/why.clj::render-markdown" {:body-loc 54, :cyclomatic 12}
+  "src/hive_compose/promote/wiring.clj::service-env" {:arity 6}
+  "src/hive_compose/promote/wiring.clj::wire" {:arity 6}
+  "src/hive_compose/promote/wiring.clj::wiring" {:arity 5}
+  "src/hive_compose/verbs.clj::guard" {:arity 6}}}
