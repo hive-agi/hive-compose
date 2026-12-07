@@ -1,0 +1,8 @@
+[[{"command" "projects"}
+  {:error? false,
+   :body
+   [{"name" "shop",
+     "status" "running(2)",
+     "managed?" true,
+     "label-files" [],
+     "configured" [{"id" "shop"}]}]}]]

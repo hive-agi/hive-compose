@@ -13,6 +13,10 @@
        claim or a running section costs more than keeping an entry the reaper
        or the forget pass drops later.
 
+   Stack runs are stricter: a run leaves the merge only through a per-run
+   tombstone (`:stack-tombstones`, written by stack-down with `bury`), never
+   because one side no longer holds it.
+
    Pure: no clock, no file.")
 
 ;; SPDX-License-Identifier: MIT
@@ -62,22 +66,81 @@
                     (when (seq v) [p v]))))
           (distinct (concat (keys b) (keys m) (keys t))))))
 
+;; ---------------------------------------------------------------------------
+;; per-run tombstones (card 20261123154055-78bb6d45)
+;;
+;; A run is removed from the merged state only by a tombstone, never by its
+;; absence from one side: a second writer (hot remount, second JVM, stale ctx)
+;; that saves `:stacks {}` without the run used to drop it with its
+;; containers still up. `:stack-tombstones {run {:at ms :by who :reason kw}}`
+;; beside `:stacks`; stack-down writes one in the same swap that drops the
+;; entry (`bury`).
+
+(def default-tombstone-ttl-ms
+  "How long a tombstone is kept: one week, far past any writer's staleness."
+  (* 7 24 60 60 1000))
+
+(defn buried?
+  "True when tombstone `t` covers run entry `e`: the run started no later
+   than the tombstone was written. A down always follows the start of the run
+   it takes down, so a tombstone written in the same millisecond as that start
+   (a coarse or fixed clock) covers it. A run started after it (the same run
+   id up again) is not covered: keeping a dead entry costs less than losing a
+   live run."
+  [t e]
+  (boolean (and t (<= (:started-at e 0) (:at t 0)))))
+
+(defn compact-tombstones
+  "`tombs` without the tombstones older than `ttl-ms` at `now`."
+  [tombs now ttl-ms]
+  (into {} (remove (fn [[_ t]] (< (:at t 0) (- now ttl-ms)))) tombs))
+
+(defn bury
+  "`tombs` with run `rid` buried at `now` (`who` {:by :reason}), compacted."
+  [tombs rid who now ttl-ms]
+  (-> (compact-tombstones tombs now ttl-ms)
+      (assoc rid (merge {:at now} (select-keys who [:by :reason])))))
+
+(defn- later-tomb [_ m t]
+  (if (>= (:at m 0) (:at t 0)) m t))
+
+(defn- merge-tombstones
+  "Tombstones merged by run like the other maps (a compaction by one side
+   sticks, the later one wins a run both wrote); a side without the key (an
+   older file) counts as unchanged."
+  [base mine theirs]
+  (let [b (:stack-tombstones base)
+        side #(if (contains? % :stack-tombstones) (:stack-tombstones %) b)]
+    (merge3 b (side mine) (side theirs) later-tomb)))
+
+(defn- merge-runs
+  "Stack runs by run id. Absence never removes: a run either side or base
+   holds is kept unless tombstone map `tombs` (the merged one) buries it."
+  [base mine theirs tombs]
+  (let [b (:stacks base) m (:stacks mine) t (:stacks theirs)]
+    (reduce (fn [acc k]
+              (let [live #(let [e (get % k)] (when-not (buried? (get tombs k) e) e))
+                    bv (get b k) mv (live m) tv (live t)
+                    v (if (and mv tv)
+                        (cond (= tv bv) mv (= mv bv) tv :else (merge-entry bv mv tv))
+                        (or mv tv (live b)))]
+                (if v (assoc acc k v) acc)))
+            {}
+            (distinct (concat (keys b) (keys m) (keys t))))))
+
 (defn merge-state
   "The persisted state from `base` (last synced), `mine` (this instance) and
    `theirs` (the file now). Each is {:active {..} :current id-or-nil}."
   [base mine theirs]
-  (let [bc (:current base) mc (:current mine) tc (:current theirs)]
+  (let [bc (:current base) mc (:current mine) tc (:current theirs)
+        tombs (when (some :stack-tombstones [base mine theirs]) (merge-tombstones base mine theirs))]
     (cond-> {:active (merge3 (:active base) (:active mine) (:active theirs) merge-entry)
              :current (if (= tc bc) mc (if (= mc bc) tc mc))}
-      ;; stack runs (hc-6), merged like active entries; absent when no side has any
+      ;; stack runs (hc-6): a run leaves only through its tombstone; absent
+      ;; when no side has any
       (some :stacks [base mine theirs])
-      ;; A side whose state has no :stacks key at all (a file an older writer
-      ;; saved) counts as unchanged, as for the marks below: it never removes a
-      ;; run. Taken as a removal, it dropped a live, claimed run from the state
-      ;; with its containers still up (card 20261123144701-428fd846, test5174f5).
-      (assoc :stacks (let [b (:stacks base)
-                           side #(if (contains? % :stacks) (:stacks %) b)]
-                       (merge3 b (side mine) (side theirs) merge-entry)))
+      (assoc :stacks (merge-runs base mine theirs tombs))
+      tombs (assoc :stack-tombstones tombs)
       ;; preexistence marks by service: an addition from either side lands, a
       ;; reconciled removal (a run saw the service gone) sticks
       (some :preexisting [base mine theirs])

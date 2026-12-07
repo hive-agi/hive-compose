@@ -1,0 +1,12 @@
+[[{"command" "reap"}
+  {:error? false,
+   :body
+   {"reconciled" [],
+    "reaped" [],
+    "observed"
+    {"swarm" "ok",
+     "agents" 1,
+     "in-use" [],
+     "expired" [],
+     "orphaned" [],
+     "notified" []}}}]]

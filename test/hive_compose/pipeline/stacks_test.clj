@@ -11,6 +11,7 @@
             [hive-compose.pipeline.ops :as ops]
             [hive-compose.pipeline.stacks :as stacks]
             [hive-compose.port :as port]
+            [hive-compose.promote.config :as config]
             [hive-compose.stub :as stub]
             [hive-dsl.result :as r]))
 
@@ -113,6 +114,20 @@
         (is (r/ok? (stacks/stack-down! c {:run (:run res)})))
         (is (empty? (stub/networks (e c))))
         (is (empty? (:stacks @(:state c))))))))
+
+(deftest a-down-buries-the-run
+  ;; card 20261123154055-78bb6d45: the merge removes a run only for its tombstone
+  (let [c (ctx)
+        run (get-in (stacks/stack-up! c {:stack "shop"}) [:ok :run])]
+    (reset! (:clock c) 42)
+    (is (r/ok? (stacks/stack-down! c {:run run})))
+    (is (= {:at 42 :reason :stack-down} (select-keys (get-in @(:saved c) [:stack-tombstones run]) [:at :reason]))
+        "the tombstone is persisted with the down")
+    (testing "a later down compacts tombstones past the bound"
+      (let [run2 (get-in (stacks/stack-up! c {:stack "shop"}) [:ok :run])]
+        (reset! (:clock c) (+ 42 (* 8 24 60 minute)))
+        (is (r/ok? (stacks/stack-down! c {:run run2})))
+        (is (= #{run2} (set (keys (:stack-tombstones @(:state c))))))))))
 
 (deftest without-wait-nothing-is-gated
   (let [c (ctx)]
@@ -297,6 +312,29 @@
     (swap! (:clock c) + (* 2 minute))
     (is (= [{:run run :ok? true}] (:reaped (stacks/reap! c))) "orphan TTL")
     (is (empty? (:stacks @(:state c))))))
+
+(deftest the-claim-ttl-is-what-the-settings-say
+  (testing "one named default, read from the config defaults and not a second literal"
+    (is (= (:compose/claim-ttl-minutes config/defaults) stacks/default-claim-ttl-minutes))
+    (is (= (* 30 minute) (stacks/claim-ttl-ms {})) "today's value stays the default when the key is absent")
+    (is (= (* 30 minute) (stacks/claim-ttl-ms {:compose/claim-ttl-minutes nil})))
+    (is (= (* 7 minute) (stacks/claim-ttl-ms {:compose/claim-ttl-minutes 7}))))
+  (let [lanes (fn [claim-ttl-minutes]
+                (let [c (ctx)
+                      c (cond-> c claim-ttl-minutes
+                          (update :settings assoc :compose/claim-ttl-minutes claim-ttl-minutes))
+                      run (get-in (stacks/stack-up! c {:stack "shop"}) [:ok :run])]
+                  [c run (fn [agent] (stacks/claim-exclusive! c run agent {:note "lane" :prefix "stack:"}))]))]
+    (testing "a 1 minute TTL the settings decide lapses; the second lane takes the run over"
+      (let [[c _ take] (lanes 1)]
+        (is (r/ok? (take "stack:ling-1")))
+        (swap! (:clock c) + (* 2 minute))
+        (is (r/ok? (take "stack:ling-2")))))
+    (testing "with no key the 30 minute default keeps the first claim live"
+      (let [[c _ take] (lanes nil)]
+        (is (r/ok? (take "stack:ling-1")))
+        (swap! (:clock c) + (* 2 minute))
+        (is (= :compose/run-busy (:error (take "stack:ling-2"))))))))
 
 (deftest a-wave-claim-holds-a-stack-run-for-hours-and-release-ends-it
   (let [c (ctx)
