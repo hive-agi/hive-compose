@@ -5,14 +5,23 @@
    "dry_run" true}
   {:error? false,
    :body
-   {"run" "dry001",
-    "stack" "test-dry001",
-    "dry-run?" true,
-    "reused?" false,
-    "cells" [{"id" "smoke", "project" "shop"}],
-    "plan"
-    {"stack" "test-dry001",
+   {"plan"
+    {"consumers"
+     [{"consumer" "shop",
+       "network" "hive-dry001-shop",
+       "attach" [{"instance" "kafka/kafka", "aliases" ["kafka"]}]}],
+     "services" 3,
      "run" "dry001",
+     "summary"
+     {"instances" 1,
+      "shared" 1,
+      "private" 0,
+      "running" 0,
+      "partial" 0,
+      "to-start" 1},
+     "cells" 1,
+     "suites" ["smoke"],
+     "projects" ["shop"],
      "instances"
      [{"instance" "kafka/kafka",
        "capability" "kafka",
@@ -22,17 +31,12 @@
        "running" [],
        "to-start" ["kafka"],
        "consumers" ["shop"]}],
-     "consumers"
-     [{"consumer" "shop",
-       "network" "hive-dry001-shop",
-       "attach" [{"instance" "kafka/kafka", "aliases" ["kafka"]}]}],
-     "summary"
-     {"instances" 1,
-      "shared" 1,
-      "private" 0,
-      "running" 0,
-      "partial" 0,
-      "to-start" 1}},
+     "stack" "test-dry001"},
+    "run" "dry001",
+    "stack" "test-dry001",
+    "dry-run?" true,
+    "reused?" false,
+    "cells" [{"id" "smoke", "project" "shop"}],
     "text"
     "Stack test-dry001, run dry001: 1 instances (1 shared, 0 private), 0 running, 0 partial, 1 to start.\n  + kafka/kafka shared  kafka    to-start +kafka\nConsumers:\n  shop -> hive-dry001-shop <- kafka/kafka as kafka\n\nkafka/kafka  no mem cap\ntotal capped memory 0b\nnot in the total (no mem cap): kafka/kafka",
     "runners"
@@ -116,6 +120,8 @@
     [{"phase" "before-suite", "ok?" true}
      {"phase" "after", "ok?" true}],
     "exit" 1,
+    "plan"
+    {"projects" ["shop"], "suites" ["smoke"], "cells" 1, "services" 3},
     "stack-kept?" true,
     "stack" "test-ci001"}}]
  [{"command" "test", "suites" "nope", "run" "ci002"}

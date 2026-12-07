@@ -340,7 +340,9 @@
         mine base
         theirs {:active {} :current nil}]
     (is (= {"r1" run} (:stacks (hive-compose.promote.sync/merge-state base mine theirs)))))
-  (testing "an explicit removal still lands"
+  (testing "an explicit removal still lands, through its per-run tombstone"
     (let [run {:stack/id "s" :run "r1" :last-touch 1}
-          base {:active {} :current nil :stacks {"r1" run}}]
-      (is (= {} (:stacks (hive-compose.promote.sync/merge-state base base {:active {} :current nil :stacks {}})))))))
+          base {:active {} :current nil :stacks {"r1" run}}
+          down {:active {} :current nil :stacks {}
+                :stack-tombstones {"r1" {:at 5 :by "ling-1" :reason :stack-down}}}]
+      (is (= {} (:stacks (hive-compose.promote.sync/merge-state base base down)))))))
