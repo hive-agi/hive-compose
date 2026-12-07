@@ -179,7 +179,8 @@
 (deftest after-a-build-an-up-by-another-holder-is-refused-unless-allow-shared
   (session [flow-payment flow-b]
            (fn [{:keys [call e]}]
-             (is (not (:error? (call {"command" "up" "profile" "flow-payment" "agent" "ling-a"}))))
+             ;; up takes no agent (strict params): the claim names ling-a
+             (is (not (:error? (call {"command" "up" "profile" "flow-payment"}))))
              (call {"command" "claim" "profile" "flow-payment" "agent" "ling-a"})
              (testing "before the build, equal inputs share freely"
                (is (not (:error? (call {"command" "up" "profile" "flow-b"})))))

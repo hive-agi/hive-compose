@@ -213,14 +213,13 @@
   "The options `test` reads from the tool params (`hive-compose.verbs/test-opts`)."
   verbs/test-opts)
 
-(declare reload!)
+(declare reload! command-params)
 
-(defn dispatch
-  "Result of `command` with `params` (the tool's params, string or keyword
-   keys) on addon `a`: the one dispatch both transports run, the MCP `compose`
-   tool (`tool`) and the control API (`hive-compose.api`). Lookup in the verb
-   table (`hive-compose.verbs`), the lifecycle check for every verb that needs
-   the context, then the verb's handler."
+(defn- run-command
+  "Result of `command` with `params` on addon `a`, once `dispatch` let the
+   params through. Lookup in the verb table (`hive-compose.verbs`), the
+   lifecycle check for every verb that needs the context, then the verb's
+   handler."
   [a command params]
   (let [st @(:state a)
         verb (verbs/lookup command)]
@@ -233,6 +232,51 @@
       :else ((:verb/run verb) {:ctx (:ctx st) :state st
                                :tick! #(tick! a) :reload! #(reload! a)}
                               params))))
+
+(defn strict-mode
+  "`:compose/strict-params` of addon `a`'s running settings (see
+   api/strict-modes); :refuse when not initialized or not set."
+  [a]
+  (let [m (get-in (:ctx @(:state a)) [:settings :compose/strict-params])]
+    (if (contains? api/strict-modes m) m :refuse)))
+
+(defn- unselected-test?
+  "Whether `test` `params` select nothing: no suites, projects or run, no all."
+  [params]
+  (not-any? #(some? (param params %)) ["suites" "projects" "run" "all"]))
+
+(defn- with-warnings
+  "Result `res` carrying `warnings`: under :warnings of an error or a map
+   answer; any other answer becomes {:result answer :warnings ..}."
+  [res warnings]
+  (cond
+    (r/err? res) (assoc res :warnings warnings)
+    (map? (:ok res)) (update res :ok assoc :warnings warnings)
+    :else (assoc res :ok {:result (:ok res) :warnings warnings})))
+
+(defn dispatch
+  "Result of `command` with `params` (the tool's params, string or keyword
+   keys) on addon `a`: the one dispatch both transports run, the MCP `compose`
+   tool (`tool`) and the control API (`hive-compose.api`). First the one
+   unknown-param check (api/unknown-params over `command-params`): under
+   :compose/strict-params :refuse (default) a key the command does not take
+   refuses the call before anything runs; under :warn the call runs and its
+   answer carries :warnings [{:unknown :did-you-mean}]. `test` with an
+   unknown key and no selection is refused in both modes: that is the call
+   that once ran the whole matrix."
+  [a command params]
+  (let [known (get command-params command)
+        checked (when known (api/unknown-params command known params))]
+    (cond
+      (or (nil? checked) (r/ok? checked)) (run-command a command params)
+
+      (or (= :refuse (strict-mode a))
+          (and (= "test" command) (unselected-test? params)))
+      checked
+
+      :else
+      (with-warnings (run-command a command params)
+        [(select-keys checked [:unknown :did-you-mean :valid :hint])]))))
 
 (defn tool [a]
   {:name "compose"
@@ -261,6 +305,10 @@
                      "STACKS: stack-up stack=<id> runs a stack of capability consumers (shared deps once, opt-outs private, "
                      "each consumer on its own view network, health-gated); stack-down, stack-status, plan; claim target=stack:<run>. "
                      "SUITES: test suites=X,Y projects=A,B runs the suite x project matrix on one union stack and answers per-cell verdicts from exit code and JUnit/TAP; a failed matrix stays up for inspection. "
+                     "test with neither suites nor projects is refused unless all=true. "
+                     "STRICT PARAMS: a param a command does not take refuses the call before anything runs "
+                     "(invalid-param naming unknown, valid and did-you-mean, e.g. suite -> suites); "
+                     "the host's own keys are always accepted (" (api/host-params-line) "), and a null value is no param. "
                      "command=help lists every command with its params.")
    :inputSchema {:type "object"
                  :properties {"command" {:type "string" :enum commands}
@@ -269,8 +317,8 @@
                               "no_deps" {:type "boolean" :description "[up|switch] start only the named services, not their depends_on (which must already run)"}
                               "wait" {:type "boolean" :description "[up|switch|stack-up|test] wait until the started services are healthy (stack-up and test: default true)"}
                               "recreate" {:type "boolean" :description "[restart] recreate the containers (up --force-recreate --no-deps) instead of restarting them in place"}
-                              "allow_orphans" {:type "boolean" :description "[up|switch|restart] go ahead although processes a dead docker daemon left running still hold the section's volumes or ports (refused by default, naming them)"}
-                              "allow_shared" {:type "boolean" :description "[up|switch|restart] recreate a service another live section holds (refused by default, naming the holder section and its agents)"}
+                              "allow_orphans" {:type "boolean" :description "[up|switch|restart|claim] go ahead although processes a dead docker daemon left running still hold the section's volumes or ports (refused by default, naming them)"}
+                              "allow_shared" {:type "boolean" :description "[up|switch|restart|claim] recreate a service another live section holds (refused by default, naming the holder section and its agents)"}
                               "env" {:type "object" :description "[up|switch|restart|build] extra environment for compose interpolation, e.g. {\"HOST_GATEWAY_IP\": \"192.168.1.5\"}; a value {\"pass\": \"<store path>\"} is read from pass when the containers are created (or, for build, when the build runs: a secret interpolated into a build arg stays in the image history), and shown only as pass:<path>. The section remembers it for later up/restart/reaper passes (status call-env-keys); a null value (\"VAR\": null) forgets VAR (a no-op when not remembered); a reload that changes VAR's declared value forgets it too"}
                               "services" {:type "string" :description "[build] the services to build, a,b (default every service of the section's closure that declares build:); each must be in the section and declare build:"}
                               "no_cache" {:type "boolean" :description "[build] build without the layer cache (--no-cache)"}
@@ -293,6 +341,7 @@
                               "dry_run" {:type "boolean" :description "[test] answer the matrix, the stack plan and every runner spec; start nothing"}
                               "variants" {:type "string" :description "[test] only these env variants of the suites that declare :suite/variants, a,b (default every variant); each selected suite with variants must declare every named one, else refused; a suite without variants runs once. The variant env reaches the suite RUNNER only, never the stack's consumers (no restart or re-env per variant)"}
                               "skip_fails" {:type "boolean" :description "[test] a skipped case fails its cell (the case stays skipped in the report); default each suite's :suite/skip-fails?, else false"}
+                              "all" {:type "boolean" :description "[test] run the whole matrix (every suite against every project its suites apply to) when neither suites nor projects is given; without it such a call is refused, naming what it would run (dry_run plans it anyway)"}
                               "op" {:type "string" :enum ["add" "remove" "reset" "list"] :description "[faults] what to do (default list)"}
                               "proxy" {:type "string" :description "[faults] proxy name <consumer>.<capability>"}
                               "toxic" {:type "object" :description "[faults] {type, attributes, stream, toxicity, name}: type latency|timeout|bandwidth|reset_peer|slow_close|limit_data|slicer"}}
@@ -336,6 +385,7 @@
       (let [deps {:dispatch (fn [command params] (dispatch a command params))
                   :commands commands
                   :params command-params
+                  :strict (fn [] (strict-mode a))
                   :declared (get-in (tool a) [:inputSchema :properties])
                   :health (fn [] (addon/health a))
                   :spec api/spec-text}

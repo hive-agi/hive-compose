@@ -626,6 +626,7 @@
    [:compose/claim-max-ttl-minutes {:optional true} [:int {:min 1 :max 10080}]]
    [:compose/orphan-ttl-minutes [:int {:min 1}]]
    [:compose/program-grace-ms {:optional true} [:int {:min 0}]]
+   [:compose/strict-params {:optional true} [:enum :refuse :warn]]
    [:compose/history-file {:optional true} [:string {:min 1}]]
    [:compose/flaky {:optional true} FlakyConfig]
    [:compose/stacks {:optional true} [:map-of :string Stack]]
