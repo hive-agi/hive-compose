@@ -62,13 +62,27 @@
                                  (into (get-in model [s :optional])))))
       (vec seen))))
 
+(defn- image-ref
+  "The image reference service `s` of compose project `project` runs: its
+   model :image, else <project>-<service>."
+  [w project s]
+  (or (get-in w [:projects project s :image]) (str project "-" s)))
+
+(defn- current-image
+  "The image id reference `ref` names now: the last build's, else a fixed
+   initial id."
+  [w ref]
+  (get-in w [:image-ids ref] (str "sha256:initial-" ref)))
+
 (defn- inputs-of
-  "What compose hashes service `s`'s config from, as the stub models it: dir,
-   files and the env it reads (every var, unless `reads!` named its vars)."
+  "What compose recreates service `s` on, as the stub models it: dir, files,
+   the env it reads (every var, unless `reads!` named its vars) and the id
+   of the image its reference names now (a rebuilt image recreates it)."
   [w p s]
   (let [reads (get-in w [:reads (profile/project p) s])]
     [(:profile/dir p) (vec (:profile/files p))
-     (cond-> (:profile/env p) reads (select-keys reads))]))
+     (cond-> (:profile/env p) reads (select-keys reads))
+     (current-image w (image-ref w (profile/project p) s))]))
 
 (defn- recreate-changed!
   "As compose: a service whose inputs changed (or that has no container, or
@@ -432,6 +446,97 @@
   (-container-ids [{:keys [world]} p services]
     (or (fault world :container-ids)
         (r/ok (select-keys (get-in @world [:cids (profile/project p)] {}) services)))))
+
+;; ---------------------------------------------------------------------------
+;; IImageBuilder: a model service with :build? true declares `build:`; its
+;; image is its :image, else <compose project>-<service>. Every build is
+;; recorded as [:build project services opts] and under :builds with the
+;; Profile it ran with; each built image gets a fresh id. `build-fails!`
+;; makes a build fail with a given output.
+
+(defn- image-of [project svc m]
+  (or (:image m) (str project "-" svc)))
+
+(extend-type StubEngine
+  port/IImageBuilder
+  (-build-facts [{:keys [world]} p]
+    (record! world [:build-facts (:profile/id p)])
+    (or (fault world :build-facts)
+        (unset world p)
+        (let [project (profile/project p)
+              model (get-in @world [:projects project])
+              targets (or (seq (:profile/services p)) (enabled model (:profile/compose-profiles p)))]
+          (if-let [missing (first (remove model targets))]
+            (r/err :compose/command-failed {:exit 1 :stderr (str "no such service: " missing)})
+            (r/ok (into (sorted-map)
+                        (for [s (closure model targets)
+                              :let [m (get model s)]]
+                          [s {:build? (boolean (:build? m)) :image (image-of project s m)}])))))))
+  (-build! [{:keys [world]} p services opts]
+    (record! world [:build (profile/project p) (vec services) opts])
+    (swap! world update :builds (fnil conj []) {:profile p :services (vec services) :opts opts})
+    (or (fault world :build)
+        (:build-error @world)
+        (when-let [out (:build-fails @world)]
+          (r/err :compose/command-failed {:exit 17 :stderr out}))
+        (let [project (profile/project p)
+              model (get-in @world [:projects project])]
+          ;; a fully cached build (`cached-builds!`) leaves every id as it was
+          (when-not (:build-cached? @world)
+            (swap! world (fn [w]
+                           (reduce (fn [w s]
+                                     (let [w (update w :image-seq (fnil inc 0))]
+                                       (assoc-in w [:image-ids (image-of project s (get model s))]
+                                                 (format "sha256:%064d" (:image-seq w)))))
+                                   w services))))
+          (r/ok {:out "built"}))))
+  (-image-ids [{:keys [world]} refs]
+    (record! world [:image-ids (vec refs)])
+    (or (fault world :image-ids)
+        (r/ok (into {} (for [ref refs] [ref (current-image @world ref)]))))))
+
+;; IRunningImages: the image id a running container was created from is the
+;; one its reference named at its last create (`recreate-changed!`); a
+;; service started outside (`run-outside!`) has no known container.
+(extend-type StubEngine
+  port/IRunningImages
+  (-running-images [{:keys [world]} p services]
+    (record! world [:running-images (profile/project p) (vec services)])
+    (or (fault world :running-images)
+        (let [w @world
+              project (profile/project p)
+              running (get-in w [:running project] #{})]
+          (r/ok (into (sorted-map)
+                      (for [s services
+                            :let [in (get-in w [:cinputs project s])]
+                            :when (and (running s) in)]
+                        [s {:id (peek in) :ref (image-ref w project s)}])))))))
+
+(defn build-error!
+  "Make every build answer Result error `err` as is (nil: builds pass)."
+  [e err]
+  (swap! (:world e) assoc :build-error err))
+
+(defn cached-builds!
+  "Make builds leave every image id as it was (`on?` true), as a build whose
+   every layer is cached does."
+  [e on?]
+  (swap! (:world e) assoc :build-cached? (boolean on?)))
+
+(defn build-fails!
+  "Make every build fail (exit 17) with output `text`; nil makes builds pass."
+  [e text]
+  (swap! (:world e) assoc :build-fails text))
+
+(defn builds
+  "[{:profile :services :opts}] of every -build! so far."
+  [e]
+  (:builds @(:world e) []))
+
+(defn image-ids
+  "{ref id} of the images the stub world holds."
+  [e]
+  (:image-ids @(:world e) {}))
 
 (defn ups
   "[{:profile :services}] of every -up! so far: the Profile each ran with."

@@ -143,6 +143,14 @@
     ((:call w) {"command" "up" "profile" "api"})
     (golden w "down" (calls w {"command" "down" "profile" "api"} {"command" "down" "profile" "nope"}))))
 
+(deftest golden-build
+  ;; the refusals only: a built answer carries a measured duration
+  ;; (pipeline.build_test covers the build itself)
+  (with-world [w]
+    (golden w "build" (calls w {"command" "build" "profile" "nope"}
+                             {"command" "build"}
+                             {"command" "build" "profile" "api" "services" "zzz"}))))
+
 (deftest golden-touch-ps-logs
   (with-world [w]
     ((:call w) {"command" "up" "profile" "api"})
@@ -221,7 +229,7 @@
   (with-world [w] (golden w "reload" (calls w {"command" "reload"}))))
 
 (deftest every-command-has-a-golden
-  (let [locked #{"help" "status" "targets" "programs" "up" "switch" "down" "stop" "restart" "touch" "ps"
+  (let [locked #{"help" "status" "targets" "programs" "up" "switch" "down" "stop" "restart" "build" "touch" "ps"
                  "logs" "claim" "release" "who" "nrepl" "reap" "adopt" "projects" "flaky" "faults" "reload"
                  "stack-up" "stack-down" "stack-status" "plan" "why" "test"}]
     (is (= locked (set sut/commands)) "a new command gets its golden here")))

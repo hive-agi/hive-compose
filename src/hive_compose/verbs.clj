@@ -10,6 +10,8 @@
    `on-effective`, `on-section`). `hive-compose.addon/dispatch` is lookup,
    call, and the unknown-command error."
   (:require [clojure.string :as str]
+            [hive-compose.api :as api]
+            [hive-compose.pipeline.build :as build]
             [hive-compose.pipeline.faults :as faults]
             [hive-compose.pipeline.flaky :as flaky]
             [hive-compose.pipeline.ops :as ops]
@@ -20,6 +22,7 @@
             [hive-compose.pipeline.suites :as suites]
             [hive-compose.pipeline.swarm :as swarm]
             [hive-compose.pipeline.why :as why]
+            [hive-compose.promote.build :as build-law]
             [hive-compose.promote.config :as config]
             [hive-compose.promote.env :as env]
             [hive-compose.promote.profile :as profile]
@@ -111,12 +114,13 @@
     (some? (flag params "dry_run")) (assoc :dry-run? (flag params "dry_run"))
     (some? (flag params "wait")) (assoc :wait? (flag params "wait"))
     (param params "variants") (assoc :variants (param params "variants"))
-    (some? (flag params "skip_fails")) (assoc :skip-fails? (flag params "skip_fails"))))
+    (some? (flag params "skip_fails")) (assoc :skip-fails? (flag params "skip_fails"))
+    (some? (flag params "all")) (assoc :all? (flag params "all"))))
 
 (def test-params
   "The params `test-opts` reads; `command-params` \"test\" must equal it
    (addon_test checks), so the API never refuses what `test` reads."
-  #{"suites" "projects" "run" "keep_up" "dry_run" "wait" "variants" "skip_fails"})
+  #{"suites" "projects" "run" "keep_up" "dry_run" "wait" "variants" "skip_fails" "all"})
 
 (defn faults-request
   "Result<request> of the `faults` command's params: run, op, proxy and toxic
@@ -199,6 +203,8 @@
 
 (defn- status [{:keys [ctx state]} _]
   (r/ok (cond-> (assoc (ops/status ctx) :last-pass (:last-pass state))
+          ;; a build outlives a caller's timeout: say what still runs
+          (seq (build/running)) (assoc :builds (build/running))
           (:api state) (assoc :api (:api state)))))
 
 (defn- starting
@@ -231,7 +237,8 @@
       (on-section ctx params #(swarm/release-claim! ctx % (agent-param params) opts)))))
 
 (defn- plan [{:keys [ctx]} params]
-  (let [o (stack-opts params)]
+  ;; only stack-up takes wait: the others never read it (command-params)
+  (let [o (dissoc (stack-opts params) :wait?)]
     (config/mark-plan (stacks/plan ctx o) (:settings ctx) (:stack o) (:exists? ctx))))
 
 (defn- why [{:keys [ctx]} params]
@@ -243,7 +250,9 @@
    dir, files and env); profile=<id> with a target names that section. A
    recreate's env is remembered by the section it ran from (the holder)."
   [{:keys [ctx]} params]
-  (on-effective ctx params
+  ;; restart takes only env of the call options (restart-argv ignores wait
+  ;; and no_deps): it reads no key its command-params lacks
+  (on-effective ctx (dissoc params "no_deps" "wait" :no_deps :wait)
                 (fn [p section o]
                   (let [recreate? (flag params "recreate")
                         res (guard ctx params p :restart recreate? #(restart/restart-profile! ctx p recreate?))]
@@ -276,7 +285,9 @@
 (def verbs
   "Every verb, in the order `help` lists them."
   [{:verb/name "help" :verb/ctx? false
-    :verb/help "this list"
+    :verb/help (str "this list. Every command refuses a param it does not take (did-you-mean names the nearest; "
+                    ":compose/strict-params :warn answers with :warnings instead) and accepts the host keys: "
+                    (api/host-params-line))
     :verb/run (fn [_ _] (r/ok {:commands command-help}))}
    {:verb/name "status"
     :verb/help "active sections: services, idle time, reaper countdown, host programs"
@@ -302,6 +313,17 @@
    {:verb/name "restart"
     :verb/help "restart a section's services in place even when other sections need them; recreate=true recreates the containers (never their depends_on), refused when another live section holds one of them unless allow_shared. A target runs from the section holding its services (its dir, files and env); a recreate's env is remembered by that WHOLE section, so its other services that read a var get it at their next up. target|profile; env; allow_orphans; allow_shared"
     :verb/run restart}
+   {:verb/name "build"
+    :verb/help "build a section's images with the section's effective compose inputs (the dir, files and env an up of it runs with; a target runs from the section holding its services) under its compose project name, so the tags are the ones the project's containers run (<project>-<service> or the service's image:), never <checkout-dir>-<service>. Creates, recreates and stops no container itself, but compose's up recreates a container whose image changed: the next up (also a claim start or a reaper re-up) of any section holding a rebuilt service recreates it with the new image. :running-old-image names those sections with their agents (only services whose image id the build changed); an up by a section that is not the only holder of such a service is refused (held-by-another-section, reason image-changed) unless allow_shared; a live isolated run that pinned the old id refuses new joins with image-changed. An isolated run's section never builds. Builds of one compose project run one at a time (a second call is refused with build-busy; status lists running builds). target|profile; services=a,b (default every service of the section's closure that declares build:; one not in the section is unknown-names, one with no build: invalid-param); no_cache; pull. Answers built [{service image id}], project, dir, duration-ms; a failed build is build-failed with the failing service and the last lines of the build output"
+    ;; a build runs with the inputs an up of the section would (its dir,
+    ;; files, env and compose project; a target from its holder) and
+    ;; creates no container, so no ownership or orphan guard
+    :verb/run (fn [{:keys [ctx]} params]
+                (on-effective ctx params
+                              (fn [p _ _]
+                                (build/build! ctx p {:services (build-law/parse-services (param params "services"))
+                                                     :no-cache? (flag params "no_cache")
+                                                     :pull? (flag params "pull")}))))}
    {:verb/name "touch"
     :verb/help "reset the idle clock. target|profile for one section; none for every active one; project to narrow"
     :verb/run touch}
@@ -352,10 +374,10 @@
     :verb/run (with-ctx stacks/stack-up! stack-opts)}
    {:verb/name "stack-down"
     :verb/help "take a stack run down: consumers, view networks, then the instances no other live run or section keeps (never volumes, never what ran before the run). run, or stack for every run of it"
-    :verb/run (with-ctx stacks/stack-down! stack-opts)}
+    :verb/run (with-ctx stacks/stack-down! #(dissoc (stack-opts %) :wait?))}
    {:verb/name "stack-status"
     :verb/help "stack runs with their instances' and consumers' containers now. stack; run"
-    :verb/run (with-ctx stacks/stack-status stack-opts)}
+    :verb/run (with-ctx stacks/stack-status #(dissoc (stack-opts %) :wait?))}
    {:verb/name "plan"
     :verb/help "what stack-up would start, share or find running (terraform-plan style). stack; run"
     :verb/run plan}
@@ -363,7 +385,7 @@
     :verb/help "explain a failed test: its case, the deepest error span carrying a message (trace store, :compose/tempo-url), the span path from the root, container logs of its run in its time window and the stack plan; written to <state>/runs/<run>/why/<case>.md+.edn. test (case id or suite/project/case); run (default the newest run holding it)"
     :verb/run why}
    {:verb/name "test"
-    :verb/help "run the suite x project matrix (:compose/suites): one stack for the union of what the cells need (or the live run named by run), each suite's runner (a container on the projects' view networks, or a host command) with HIVE_RUN_ID, TRACEPARENT and BAGGAGE test.id, JUnit/TAP read from its reports dir; a summary is written to <state>/runs/<run>/summary.edn; down when every cell passed, kept up for inspection when one failed (the reaper TTL still applies). suites=X,Y and projects=A,B (default all); run (default test<6 hex>); keep_up (keep a passing stack up); dry_run (plan and runner specs only, nothing starts); wait (default true); variants=a,b (the :suite/variants to run, each a cell <suite>@<variant>, default all; every selected suite that declares variants must declare each named one, else the call is refused; a suite without variants runs once). The variant env is set on the suite RUNNER only: the stack and its consumers are NOT restarted or re-env'd per variant, so a variant that toggles a service's own flag tests nothing (follow-up 20261123122851-6e29b6f7); skip_fails (a skipped case fails its cell). exit 0 every cell passed, 1 a test failed, 2 something could not run. A cell passes only when its runner exited 0 and its report parsed: an unparsable report is could-not-run; a container suite, or one that declares :suite/reports-dir or :suite/report-format, must leave a report with at least one case unless :suite/report-required? false. Every case is listed with id, status and time; a could-not-run cell carries :reason and, when known, :service"
+    :verb/help "run the suite x project matrix (:compose/suites): one stack for the union of what the cells need (or the live run named by run), each suite's runner (a container on the projects' view networks, or a host command) with HIVE_RUN_ID, TRACEPARENT and BAGGAGE test.id, JUnit/TAP read from its reports dir; a summary is written to <state>/runs/<run>/summary.edn; down when every cell passed or when no cell ran at all (an error before the first cell), kept up for inspection when one failed (the reaper TTL still applies); a reused run is never taken down. The answer starts with plan {projects, suites, cells, services (containers the stack starts)}. suites=X,Y and/or projects=A,B; with neither (and no run=<live run>) the call is refused, naming what it would run, unless all=true (every suite against every project); run (default test<6 hex>); keep_up (keep a passing stack up); dry_run (plan and runner specs only, nothing starts); wait (default true); variants=a,b (the :suite/variants to run, each a cell <suite>@<variant>, default all; every selected suite that declares variants must declare each named one, else the call is refused; a suite without variants runs once). The variant env is set on the suite RUNNER only: the stack and its consumers are NOT restarted or re-env'd per variant, so a variant that toggles a service's own flag tests nothing (follow-up 20261123122851-6e29b6f7); skip_fails (a skipped case fails its cell). exit 0 every cell passed, 1 a test failed, 2 something could not run. A cell passes only when its runner exited 0 and its report parsed: an unparsable report is could-not-run; a container suite, or one that declares :suite/reports-dir or :suite/report-format, must leave a report with at least one case unless :suite/report-required? false. Every case is listed with id, status and time; a could-not-run cell carries :reason and, when known, :service"
     :verb/run (with-ctx suites/test! test-opts)}])
 
 (def command-help

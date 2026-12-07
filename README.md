@@ -140,6 +140,7 @@ program whose env cannot be read is reported and not started.
 | `up target=… \| profile=…` | start a section alongside whatever runs |
 | `switch target=…` | make it current; stop what only the previous section needed |
 | `down` / `stop` | remove / stop a section's containers, sparing services other active sections need |
+| `build target=… [services=a,b] [no_cache] [pull]` | build the section's images under its compose project name (see Build) |
 | `touch` | reset a section's idle clock (`ps` and `logs` touch too) |
 | `ps` / `logs tail=N` | inspect |
 | `status` | active sections, idle time, seconds until reaped |
@@ -151,9 +152,75 @@ program whose env cannot be read is reported and not started.
 | `release target=… [stop=true]` | give the claim up; with none left the section is orphaned, or stopped now with `stop` |
 | `who` | per section: claims, what is using it, when it is reaped; per agent: the sections it works in |
 | `nrepl path=…` | which shared nREPL drives that file or directory (no path: every route) |
+| `test suites=… projects=…` | run the suite x project matrix; the answer starts with `plan {projects suites cells services}`. Neither `suites` nor `projects`: refused unless `all=true` (`dry_run=true` plans it anyway) |
+
+**Strict params.** Every command refuses a param it does not take, before
+anything runs, over MCP and the HTTP API alike: `invalid-param` with
+`unknown`, `valid` (the command's params, from `command-params`) and
+`did-you-mean` (`suite` -> `suites`, `project` -> `projects`). A null value is
+no param. The keys the MCP host or a hive caller adds are always accepted
+(`hive-compose.api/host-params`, which also says where each comes from;
+the line below is checked against it by `strict-params-test`):
+
+<!-- host-params -->
+command, agent_id, directory, async, async-timeout-ms, timeout_ms, compact, project_id, project-id, tool, depends_on, id, entity_id, _meta and any key starting with _
+<!-- /host-params -->
+
+Rollout switch: `:compose/strict-params :warn` runs such a call and answers
+with `:warnings [{:unknown [..] :did-you-mean {..}}]` instead (default
+`:refuse`). `test` with an unknown key and no selection is refused in both
+modes. A `test` matrix that started no cell (an error
+before the first one) takes down the stack it started, unless `keep_up`,
+another agent's claim, or a reused `run=`.
 
 Hooks for other addons: `:compose/touch!`, `:compose/status`, `:compose/tick!`,
 `:compose/claim!`, `:compose/release!`, `:compose/nrepl-for`, `:compose/who`.
+
+## Build: images under the section's compose project
+
+`docker compose build` run by hand in a checkout tags `<checkout-dir>-<svc>`,
+which the shared project never runs. `build` builds with the section's
+effective compose inputs (the dir, files and env an `up` of it runs with; a
+target held by a live section runs from that section's checkout) and under its
+compose project name, so the tag is the one its containers use
+(`<project>-<svc>`, or the service's `image:`):
+
+```
+compose build target=dc/sisf-payment              # every service of the closure that declares build:
+compose build profile=flow-payment services=sisf-payment no_cache=true pull=true
+```
+
+The answer lists `built [{service image id}]` (ids read after the build),
+`changed` (the services whose image id the build replaced; a fully cached
+build changes none), `project`, `dir` and `duration-ms`.
+
+A build creates, recreates and stops no container itself. But `docker compose
+up` recreates a running container whose image id changed, config or not: the
+NEXT `up` (also a claim start or a reaper re-up) of any section holding a
+rebuilt service recreates it with the new image. `running-old-image
+[{section agents services}]` names those sections and the agents owning them.
+The ownership guard sees it: an `up`/`switch`/claim start by a section that is
+not the only holder of a rebuilt service is refused with
+`held-by-another-section` (reason `image-changed`, both ids) unless
+`allow_shared=true`; the sole holder's own `up` goes through. An engine that
+cannot read image ids says so under `image-check`. A live isolated run that
+pinned the old image id refuses new joins with `image-changed`, and an
+isolated run's own section never builds (`invalid-param`).
+
+A secret (`{"pass": ..}`) in the env is read when the build runs; one
+interpolated into a build `args:` entry stays in the image's history
+(`docker history`), so keep secrets out of build args. A build reaches the
+network with or without `pull=true`: a missing base image is pulled and `RUN`
+steps fetch what they fetch; `pull=true` only refreshes base images that are
+already there. A named service outside the
+section is `unknown-names`, one without `build:` `invalid-param`; nothing to
+build is an ok answer saying so. Builds of one compose project run one at a
+time (a second call answers `build-busy`); each runs under
+`:compose/build-timeout-ms` (default 30 minutes); `status` lists the builds
+still running (under `builds`). A secret that cannot be read answers
+`secret-unresolved` as is. A failed build is
+`build-failed` (HTTP 502) with the failing service and the last 30 lines of
+the build output.
 
 ## Swarm work
 
@@ -321,7 +388,8 @@ optional, and a config without them runs uncapped as before.
 `:compose/timeout-ms` (60000), `:compose/up-timeout-ms` (600000),
 `:compose/adopt?` (true), `:compose/programs?` (true), `:compose/log-dir`,
 `:compose/stop-grace-ms` (5000, before a program's group is killed),
-`:compose/program-grace-ms` (3000, how long a started program is watched; one
+`:compose/strict-params` (`:refuse`; `:warn` answers unknown params with
+`:warnings` instead), `:compose/program-grace-ms` (3000, how long a started program is watched; one
 that exits within it is reported `:status :exited` with `:exit-code`,
 `:log-tail` and `:advice`, and is not held; `status` reports a held program
 that died since the same way),

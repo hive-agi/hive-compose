@@ -45,22 +45,68 @@
     (boolean (seq (ownership/holders active (:profile/id p) (profile/project p)
                                      (mapcat plan/footprint (vals active)))))))
 
-(defn check
-  "Result<[Conflict]> of call `mode` on `p` (`recreate?` for a recreating
-   restart). A plain restart recreates nothing and answers []."
+(defn- image-reader?
+  "Whether the engine can tell a rebuilt image: the running containers'
+   image ids (IRunningImages) and the ids their references name now
+   (IImageBuilder)."
+  [engine]
+  (and (satisfies? port/IRunningImages engine) (satisfies? port/IImageBuilder engine)))
+
+(defn images
+  "{:images {:running {service id} :current {service id}}} of `services` of
+   `p`'s project: the image id each running container was created from and
+   the one its image reference names now. {:image-check {..}} instead when
+   the engine cannot read them or the read failed: the guard then cannot see
+   a rebuilt image, and the answer says so. Two docker reads; the caller
+   runs it only for services another live section holds."
+  [ctx p services]
+  (let [engine (:engine ctx)]
+    (if-not (image-reader? engine)
+      {:image-check {:checked? false :reason "the compose engine cannot read image ids: a service rebuilt since its holder created it is not seen"}}
+      (let [res (try (r/let-ok [running (port/-running-images engine p services)
+                                ids (port/-image-ids engine (vec (distinct (keep :ref (vals running)))))]
+                       (r/ok {:running (into {} (for [[s {:keys [id]}] running] [s id]))
+                              :current (into {} (for [[s {:keys [ref]}] running
+                                                      :let [id (get ids ref)]
+                                                      :when id]
+                                                  [s id]))}))
+                     (catch Throwable t (r/err :compose/ownership-check-failed {:message (str t)})))]
+        (if (r/ok? res)
+          {:images (:ok res)}
+          {:image-check {:checked? false :reason "reading the image ids failed"
+                         :error (select-keys res [:error :message :stderr])}})))))
+
+(defn check*
+  "Result<{:conflicts [Conflict] :image-check {..}?}> of call `mode` on `p`
+   (`recreate?` for a recreating restart). A plain restart recreates nothing
+   and answers no conflict. For an up, the services another live section
+   holds are also checked for an image rebuilt since their container was
+   created (`images`): only when such a holder exists, so a call touching
+   nothing shared costs no image read."
   [ctx p mode recreate?]
   (if (or (and (= :restart mode) (not recreate?))
           ;; no compose project: it recreates no container
           (false? (:profile/compose? p))
           (not (others-hold-anything? ctx p)))
-    (r/ok [])
+    (r/ok {:conflicts []})
     (r/let-ok [services (touched ctx p mode)]
-      (r/ok (ownership/conflicts {:active (:active @(:state ctx))
-                                  :self (:profile/id p)
-                                  :project (profile/project p)
-                                  :p p
-                                  :services services
-                                  :recreate? (boolean recreate?)})))))
+      (let [active (:active @(:state ctx))
+            project (profile/project p)
+            held (vec (sort (distinct (mapcat :services (ownership/holders active (:profile/id p) project services)))))
+            {imgs :images image-check :image-check} (when (and (= :up mode) (seq held)) (images ctx p held))]
+        (r/ok (cond-> {:conflicts (ownership/conflicts {:active active
+                                                        :self (:profile/id p)
+                                                        :project project
+                                                        :p p
+                                                        :services services
+                                                        :recreate? (boolean recreate?)
+                                                        :images imgs})}
+                image-check (assoc :image-check image-check)))))))
+
+(defn check
+  "Result<[Conflict]> of call `mode` on `p`, see `check*`."
+  [ctx p mode recreate?]
+  (r/map-ok (check* ctx p mode recreate?) :conflicts))
 
 (defn refusal
   "The error refusing `p` because live sections hold what it would recreate."
@@ -92,9 +138,15 @@
    call (what the engine did), or :outcome-unknown true when the engine
    cannot name its containers."
   [ctx p mode recreate? allow? f]
-  (let [c (try (check ctx p mode recreate?)
-               (catch Throwable t (r/err :compose/ownership-check-failed {:message (str t)})))
-        found (when (r/ok? c) (seq (:ok c)))]
+  (let [c* (try (check* ctx p mode recreate?)
+                (catch Throwable t (r/err :compose/ownership-check-failed {:message (str t)})))
+        c (r/map-ok c* :conflicts)
+        image-check (when (r/ok? c*) (get-in c* [:ok :image-check]))
+        found (when (r/ok? c) (seq (:ok c)))
+        f (if image-check
+            ;; the guard could not see a rebuilt image of a shared service: say so
+            (fn [] (r/map-ok (f) #(assoc % :image-check image-check)))
+            f)]
     (cond
       (and found (not allow?)) (refusal p found)
       found (let [shared (vec (distinct (mapcat :services found)))
