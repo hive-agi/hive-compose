@@ -220,6 +220,7 @@
     {"up" (into ["target" "profile" "no_deps" "wait" "env"] guarded)
      "switch" (into ["target" "profile" "no_deps" "wait" "env"] guarded)
      "restart" (into ["target" "profile" "env" "recreate"] guarded)
+     "build" ["target" "profile" "env" "services" "no_cache" "pull"]
      "claim" (into ["target" "profile" "agent" "agent_id" "note" "ttl_minutes"] guarded)
      "release" ["target" "profile" "agent" "agent_id" "stop"]
      "down" ["target" "profile"] "stop" ["target" "profile"] "ps" ["target" "profile"]

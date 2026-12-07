@@ -766,6 +766,102 @@
     (parsed (run-argv exec (labelled-networks-argv labels) timeout-ms)
             :compose/unparseable labelled-networks)))
 
+;; ---------------------------------------------------------------------------
+;; builds (IImageBuilder): the same base argv as up/restart, so a build runs
+;; with the section's dir, files, project name and native profiles
+
+(defn build-argv
+  "`compose build` of `services` addressed at profile `p` (`base-argv`):
+   --no-cache and --pull as `opts` asks."
+  [p services {:keys [no-cache? pull?]}]
+  (-> (base-argv p)
+      (conj "build")
+      (cond-> no-cache? (conj "--no-cache"))
+      (cond-> pull? (conj "--pull"))
+      (into services)))
+
+(def images-argv
+  "Every tagged image the daemon holds, one `<repository>:<tag>\\t<id>` line
+   each. One call answers any set of references, present or not: `docker
+   image inspect` of a reference not there yet (before a first build) fails
+   the whole call."
+  ["docker" "images" "--no-trunc" "--format" "{{.Repository}}:{{.Tag}}\t{{.ID}}"])
+
+(defn normal-ref
+  "Image reference `ref` as `docker images` lists it: the tag `latest` when it
+   names none, the docker.io/library/ (or docker.io/) prefix dropped. Pure."
+  [ref]
+  (let [r (str/replace (str ref) #"^docker\.io/(library/)?" "")
+        last-part (last (str/split r #"/"))]
+    (if (str/includes? last-part ":") r (str r ":latest"))))
+
+(defn image-ids-of
+  "{ref id} of `refs` in `images-argv` output `s`; a reference naming no
+   image is absent. Pure."
+  [s refs]
+  (let [by (into {} (for [line (lines s)
+                          :let [[ref id] (str/split line #"\t" 2)]
+                          :when (and (seq id) (not (str/includes? ref "<none>")))]
+                      [ref id]))]
+    (into {} (for [ref refs :let [id (get by (normal-ref ref))] :when id] [ref id]))))
+
+(defn running-ids-argv
+  "Full ids of the running containers of `p`'s compose project, by label
+   (one-off `compose run` containers left out). Loads no compose file."
+  [p]
+  ["docker" "ps" "-q" "--no-trunc" "--filter" (str "label=com.docker.compose.project=" (profile/project p))
+   "--filter" "label=com.docker.compose.oneoff=False" "--filter" "status=running"])
+
+(defn running-images
+  "{service {:id image-id :ref image-ref}} of `services` in `docker inspect`
+   rows: the image each running container was created from (`Image`) and the
+   reference it was created with (`Config.Image`). Pure."
+  [rows services]
+  (let [wanted (set services)]
+    (into (sorted-map)
+          (for [row rows
+                :let [svc (get-in row ["Config" "Labels" "com.docker.compose.service"])
+                      id (get row "Image")]
+                :when (and (wanted svc) (true? (get-in row ["State" "Running"])) (seq id))]
+            [svc {:id id :ref (get-in row ["Config" "Image"])}]))))
+
+(defn build-facts
+  "{service {:build? bool :image ref}} of a `config --format json` document
+   of compose project `project`: whether each service declares `build:` and
+   the reference compose tags its build with (`image:`, else
+   `<project>-<service>`). Pure."
+  [s project]
+  (into (sorted-map)
+        (for [[svc m] (get (json/read-str s) "services")]
+          [svc {:build? (some? (get m "build"))
+                :image (let [i (get m "image")]
+                         (if (str/blank? i) (str project "-" svc) i))}])))
+
+(extend-type CliEngine
+  port/IImageBuilder
+  (-build-facts [{:keys [exec timeout-ms]} p]
+    (parsed (run exec p (closure-argv p) timeout-ms) :compose/unparseable
+            #(build-facts % (profile/project p))))
+  (-build! [{:keys [exec resolver build-timeout-ms timeout-ms]} p services opts]
+    ;; build args interpolate the env: its references are read now, as for an up
+    (spawn exec resolver p (build-argv p services opts) (or build-timeout-ms timeout-ms) services))
+  (-image-ids [{:keys [exec timeout-ms]} refs]
+    (if (empty? refs)
+      (r/ok {})
+      (r/map-ok (run-argv exec images-argv timeout-ms)
+                #(image-ids-of % refs))))
+
+  port/IRunningImages
+  ;; By label, like -container-ids: ps -q, then one inspect of those ids.
+  (-running-images [{:keys [exec timeout-ms]} p services]
+    (if (empty? services)
+      (r/ok {})
+      (r/let-ok [ids (r/map-ok (run-argv exec (running-ids-argv p) timeout-ms) lines)]
+        (if (empty? ids)
+          (r/ok {})
+          (parsed (run-argv exec (inspect-argv ids) timeout-ms) :compose/unparseable
+                  #(running-images (parse-json-rows %) services)))))))
+
 (defn stack-dir
   "Where stack overrides are written: `stacks/` beside the state file, else
    under the temp dir."
@@ -778,6 +874,7 @@
   "CliEngine. `opts`: :exec (default hive-system `shell.core/exec!`),
    :compose/resolver ({scheme ISecretBackend}, default the `pass` one over
    that exec), :compose/timeout-ms, :compose/up-timeout-ms,
+   :compose/build-timeout-ms,
    :compose/stack-dir (where stack overrides go, default `stack-dir`)."
   [opts]
   (let [exec (or (:exec opts) shell/exec!)]
@@ -785,4 +882,6 @@
                      :resolver (or (:compose/resolver opts) (secrets/make-resolver {:exec exec}))
                      :timeout-ms (or (:compose/timeout-ms opts) 60000)
                      :up-timeout-ms (or (:compose/up-timeout-ms opts) 600000)
+                     ;; a build may take many minutes (default 30)
+                     :build-timeout-ms (or (:compose/build-timeout-ms opts) 1800000)
                      :override-dir (or (:compose/stack-dir opts) (stack-dir opts))})))

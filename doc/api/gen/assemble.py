@@ -69,7 +69,7 @@ components["ComposeRequest"] = {
                    "Each Req_<command> schema below is closed (additionalProperties false). A declared param of the wrong JSON type is answered 400 compose/invalid-param.",
     "x-source": "generated", "x-from": "hive-compose.addon/tool :inputSchema @ origin/staging"}
 
-SUBJECT = ["up", "switch", "down", "stop", "restart", "ps", "logs", "claim", "release"]
+SUBJECT = ["up", "switch", "down", "stop", "restart", "build", "ps", "logs", "claim", "release"]
 def request_for(cmd):
     ps = tool["command-params"][cmd]  # hive-compose.addon/command-params: what the API enforces
     if not ps:
@@ -118,10 +118,12 @@ components["StepReport"] = obj({"id": ref("ProfileId"), "project": S, "action": 
     ["id", "project", "action", "services"], desc="plan Release step + ops/step-report")
 guard = {"orphans-overridden": arr(obj({"pid": I, "name": S, "holds": {"type": "object"}})),
          "orphan-check": obj({"error": S, "message": S, "category": S}),
-         "shared-overridden": arr(obj({"section": S, "agents": arr(S), "services": arr(S), "reason": {"enum": ["recreate", "config-differs"]},
+         "shared-overridden": arr(obj({"section": S, "agents": arr(S), "services": arr(S), "reason": {"enum": ["recreate", "config-differs", "image-changed"]},
                                        "outcome": {"type": "object", "description": "per shared service what the engine did, from container ids before and after the call", "additionalProperties": {"enum": ["recreated", "kept", "created", "absent"]}},
                                        "outcome-unknown": B})),
          "ownership-check": obj({"error": S, "message": S, "category": S}),
+         "image-check": obj({"checked?": B, "reason": S, "error": {"type": "object"}},
+                            desc="the guard could not compare the running image ids of services another live section holds with the ids their tags name now, so an image rebuilt since was not seen"),
          "holder-skipped": obj({"section": S, "dir": S, "reason": S},
                                desc="the section holding these services was not used: its dir no longer exists; the call ran from the project defaults")}
 components["UpResult"] = obj(dict({"profile": S, "project": S, "services": arr(S), "out": S, "needs": arr(S),
@@ -131,6 +133,16 @@ components["UpResult"] = obj(dict({"profile": S, "project": S, "services": arr(S
 components["DownResult"] = {"allOf": [ref("StepReport"), obj({"out": S})], "x-source": "hand", "description": "ops/down-profile!"}
 components["RestartResult"] = obj(dict({"profile": S, "project": S, "services": arr(S),
     "action": {"enum": ["restart", "recreate"]}, "out": S, "note": S}, **guard), ["profile", "project", "services", "action"])
+components["BuildResult"] = obj(dict({"profile": S, "project": {"type": "string", "description": "the compose project name the images were built under: a tag is <project>-<service> unless the service sets image:"},
+    "dir": {"type": "string", "description": "the project directory the build ran in (the holding section's for a held target)"},
+    "built": arr(obj({"service": S, "image": S, "id": nullable(S)}, ["service", "image", "id"])),
+    "changed": {"description": "the services whose image id this build replaced (a fully cached build changes none)", **arr(S)},
+    "running-old-image": {"description": "active sections holding a service whose image this build replaced: their containers run the old image, and the next up of any of them (also a claim start or a reaper re-up) recreates those services; an up by a section that is not their only holder is refused (held-by-another-section, reason image-changed) unless allow_shared",
+                          **arr(obj({"section": S, "agents": arr(S), "services": arr(S)}, ["section", "agents", "services"]))},
+    "duration-ms": I, "note": S, "image-ids-error": {"type": "object"},
+    "holder-skipped": guard["holder-skipped"]}),
+    ["profile", "project", "built", "running-old-image", "duration-ms"],
+    desc="pipeline.build/build!: the images built with the section's effective compose inputs; nothing to build is built [] with a note")
 components["TouchResult"] = {"oneOf": [obj({"profile": S, "last-touch": I}, ["profile", "last-touch"]),
                                        obj({"touched": arr(S), "last-touch": I}, ["touched", "last-touch"])], "x-source": "hand"}
 components["PsResult"] = obj({"profile": S, "project": S, "needs": arr(S), "running": arr(S)}, ["profile", "project", "needs", "running"])
@@ -159,6 +171,8 @@ components["ObserveReport"] = obj({"swarm": {"enum": ["ok", "absent", "off"]}, "
 components["StatusResult"] = obj({"ok?": B,
     "config": {"type": "object", "additionalProperties": obj({"compose-project": S, "ok?": B, "error": {"type": "object"}})},
     "current": nullable(S), "projects": arr(S), "profiles": arr(ref("StatusRow")), "problem": S,
+    "builds": {"type": "object", "description": "compose project -> the build running now {section services since}",
+               "additionalProperties": obj({"section": S, "services": arr(S), "since": I})},
     "last-pass": nullable(ref("ReaperPass"))}, ["ok?", "config", "projects", "profiles"], desc="ops/status + :last-pass")
 # promote.config/generated-missing: a :project/generated path the checkout does not contain.
 # The RUNTIME row (not the config declaration, which is GeneratedPath): reason is the unqualified
@@ -226,6 +240,7 @@ components["AdoptResult"] = obj({"adopted": arr(S)}, ["adopted"])
 
 RESULT = {"help": "HelpResult", "status": "StatusResult", "targets": "TargetsResult", "programs": "ProgramsResult",
           "up": "UpResult", "switch": "UpResult", "down": "DownResult", "stop": "DownResult", "restart": "RestartResult",
+          "build": "BuildResult",
           "touch": "TouchResult", "ps": "PsResult", "logs": "LogsResult", "claim": "ClaimResult", "release": "ReleaseResult",
           "who": "WhoResult", "nrepl": "NreplResult", "reap": "ReaperPass", "adopt": "AdoptResult",
           "projects": "ProjectsResult", "reload": "ReloadResult",
@@ -247,7 +262,7 @@ components["FlakyResult"] = open_result("pipeline.flaky/flaky: test cases ranked
 components["WhyResult"] = open_result("pipeline.why/why! minus :why/markdown: case, error span, span path, logs, plan, written files")
 components["TestResult"] = open_result("pipeline.suites/test!: plan {projects, suites, cells, services: containers the stack starts} first, run, stack, status (passed|failed|error), exit (0 every cell passed, 1 a test failed, 2 something could not run; 2 wins), summary, one cell per suite x project (x variant: suite/id <suite>@<variant>, variant; the variant env is set on the suite RUNNER only, the stack and its consumers are NOT restarted or re-env'd per variant; a suite without variants under a variants filter ran once and carries variant-note), each with status, reason when it did not pass (error: could not run, e.g. report/none, report/empty, a runner category) and service when known, report cut to totals, every case {case/id case/status case/time-s} and the failed cases with their texts; skip-fails?, stack-kept?, claimed-by, summary-file")
 STACKS = {"faults", "stack-up", "stack-down", "stack-status", "plan", "why", "flaky", "test"}
-MUTATES = {"up", "switch", "down", "stop", "restart", "touch", "claim", "release", "reap", "adopt", "reload",
+MUTATES = {"up", "switch", "down", "stop", "restart", "build", "touch", "claim", "release", "reap", "adopt", "reload",
            "faults", "stack-up", "stack-down", "why", "test"}
 assert set(RESULT) == set(tool["commands"]), set(tool["commands"]) ^ set(RESULT)
 
@@ -257,12 +272,12 @@ def ok_of(schema_ref):
 responses = {
   "BadRequest": {"description": "compose/missing-param (also `test` with neither suites nor projects and no all=true: would-run names the matrix), compose/invalid-param (a param the command does not take: unknown, valid, did-you-mean; a wrong JSON type; a body that is not a JSON object)", "content": {"application/json": {"schema": ref("ErrorEnvelope")}}},
   "NotFound": {"description": "compose/unknown-command, compose/unknown-profile, compose/unknown-target, compose/unknown-project, compose/no-projects", "content": {"application/json": {"schema": ref("ErrorEnvelope")}}},
-  "Conflict": {"description": "compose/not-active, compose/not-claimed, compose/orphans-hold-resources, compose/held-by-another-section (pass allow_orphans / allow_shared), compose/holders-disagree (pass profile=<id>)", "content": {"application/json": {"schema": ref("ErrorEnvelope")}}},
-  "EngineFailed": {"description": "compose/command-failed (docker compose exited non-zero; stderr scrubbed and clipped), compose/secret-unresolved, secrets/unknown-backend", "content": {"application/json": {"schema": ref("ErrorEnvelope")}}},
+  "Conflict": {"description": "compose/build-busy (one build per compose project at a time), compose/not-active, compose/not-claimed, compose/orphans-hold-resources, compose/held-by-another-section (pass allow_orphans / allow_shared), compose/holders-disagree (pass profile=<id>)", "content": {"application/json": {"schema": ref("ErrorEnvelope")}}},
+  "EngineFailed": {"description": "compose/command-failed (docker compose exited non-zero; stderr scrubbed and clipped), compose/build-failed (service, exit, output-tail, timed-out?), compose/secret-unresolved, secrets/unknown-backend", "content": {"application/json": {"schema": ref("ErrorEnvelope")}}},
   "Forbidden": {"description": "compose/forbidden-origin: Host not a loopback name, or an Origin header from a web page", "content": {"application/json": {"schema": ref("ErrorEnvelope")}}},
   "UnsupportedMediaType": {"description": "compose/unsupported-media-type: a POST without Content-Type application/json", "content": {"application/json": {"schema": ref("ErrorEnvelope")}}},
   "Internal": {"description": "compose/dispatch-threw, compose/internal and any unmapped category (class and message only)", "content": {"application/json": {"schema": ref("ErrorEnvelope")}}},
-  "Unavailable": {"description": "compose/not-initialized (addon not active), compose/invalid-config", "content": {"application/json": {"schema": ref("ErrorEnvelope")}}},
+  "Unavailable": {"description": "compose/not-initialized (addon not active), compose/invalid-config, compose/build-unsupported (the engine cannot build images)", "content": {"application/json": {"schema": ref("ErrorEnvelope")}}},
 }
 
 paths = {}
@@ -284,7 +299,7 @@ for cmd in tool["commands"]:
         op["responses"]["503"] = {"$ref": "#/components/responses/Unavailable"}
     if cmd in SUBJECT or cmd in ("touch",) or cmd in STACKS:
         op["responses"]["404"] = {"$ref": "#/components/responses/NotFound"}
-    if cmd in ("up", "switch", "restart", "touch", "release", "claim") or cmd in STACKS:
+    if cmd in ("up", "switch", "restart", "build", "touch", "release", "claim") or cmd in STACKS:
         op["responses"]["409"] = {"$ref": "#/components/responses/Conflict"}
     if cmd in SUBJECT or cmd in ("targets", "projects", "reload") or cmd in STACKS:
         op["responses"]["502"] = {"$ref": "#/components/responses/EngineFailed"}
