@@ -48,7 +48,8 @@
             [hive-compose.promote.wiring :as wiring]
             [hive-compose.schema :as schema]
             [hive-dsl.result :as r]
-            [malli.core :as m])
+            [malli.core :as m]
+            [hive-compose.promote.hostports :as hostports])
   (:import (java.security SecureRandom)))
 
 ;; SPDX-License-Identifier: MIT
@@ -279,6 +280,41 @@
                    running
                    (others-mem ctx budget)))
 
+(defn port-conflicts
+  "[Conflict] (`promote.hostports/conflicts`) of the instances of `sp` that
+   would START (not in `running`, ids already up or held by a live run, which
+   hold their own ports): the host ports their services publish that a
+   container or process holds now. [] when the engine cannot tell
+   (no IHostPorts) or a read failed: the preflight never blocks on its own
+   failure. Reads only (friction 20261127233900-75c4a678)."
+  [ctx sp running]
+  (let [engine (:engine ctx)]
+    (if-not (satisfies? port/IHostPorts engine)
+      []
+      (let [wanted (for [[iid ip] (sort-by key (:stack/instances sp))
+                         :when (not (contains? running iid))
+                         :let [proj (project-of ctx (:instance/provider ip))
+                               svcs (vec (distinct (concat (:instance/services ip) (:instance/needs ip))))
+                               b (when (and proj (seq svcs))
+                                   (try (port/-host-bindings engine (target/project-profile proj) svcs)
+                                        (catch Throwable _ nil)))]
+                         :when (and b (r/ok? b) (seq (:ok b)))]
+                     {:instance iid :bindings (:ok b)})
+            ports (into (sorted-set) (for [{:keys [bindings]} wanted [_ bs] bindings {:keys [port]} bs] port))
+            ls (when (seq ports) (try (port/-listeners engine ports) (catch Throwable _ nil)))]
+        (if (and ls (r/ok? ls))
+          (hostports/conflicts wanted (:ok ls))
+          [])))))
+
+(defn preflight
+  "Result<Budget>: `admit`, then the host-port preflight (`port-conflicts`):
+   :compose/host-port-taken naming each port, its holder and the variable
+   that moves it, before anything is recorded or started."
+  [ctx stack-id budget sp running]
+  (r/let-ok [b (admit ctx stack-id budget running)]
+    (let [found (port-conflicts ctx sp running)]
+      (if (seq found) (hostports/refusal found) (r/ok b)))))
+
 (defn- service-facts
   "{service {:image :java-tool-options :mem-limit}} of `services` of the
    provider of `ip`, {} when the engine cannot tell."
@@ -443,7 +479,7 @@
                running (running-footprints engine (:settings ctx) sp)
                ;; hc-16a: refused before anything is recorded or started; under
                ;; the stack lock, so no other up is admitted against the same room
-               _ (admit ctx stack-id budget (running-instances ctx sp running))
+               _ (preflight ctx stack-id budget sp (running-instances ctx sp running))
                t (r/ok (now ctx))
                _ (claim-run! ctx rid (cond-> {:stack/id stack-id :run rid :started-at t :last-touch t
                                               :plan sp :budget budget :networks (:stack/networks sp)
@@ -604,7 +640,7 @@
           budget (resources/with-closure budget0 (:settings ctx) sp facts)
           d (stack/plan-diff sp (apply concat running))
           ;; the same basis stack-up! admits on: held by a live run or running
-          verdict (admit ctx stack-id budget (running-instances ctx sp footprints))
+          verdict (preflight ctx stack-id budget sp (running-instances ctx sp footprints))
           admission (if (r/ok? verdict) :ok (dissoc verdict :ok))
           warns (resources/xmx-warnings budget facts)]
       (r/ok {:diff d

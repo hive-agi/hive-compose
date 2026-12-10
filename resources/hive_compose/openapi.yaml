@@ -4202,6 +4202,7 @@ components:
       - compose/history-unreadable
       - compose/host-config-missing
       - compose/host-config-unreadable
+      - compose/host-port-taken
       - compose/history-unwritable
       - compose/holders-disagree
       - compose/inconsistent-resolution

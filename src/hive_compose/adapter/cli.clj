@@ -296,6 +296,83 @@
                       (or (get-in vols [src "name"]) src)))
      :ports (into (sorted-set) (for [[_ m] svcs p (get m "ports") :let [n (port-of p)] :when n] n))}))
 
+(defn raw-config-argv
+  "`config --format json --no-interpolate` of `p`'s services: the compose
+   files as written, so a published port reads `${VAR:-default}`."
+  [p]
+  (-> (base-argv p) (into ["config" "--format" "json" "--no-interpolate"]) (into (:profile/services p))))
+
+(defn- port-var
+  "The variable a raw published-port value interpolates (`${VAR}`,
+   `${VAR:-3000}`, `$VAR`), nil for a literal."
+  [v]
+  (second (re-find #"^\$\{?([A-Za-z_][A-Za-z0-9_]*)" (str/trim (str v)))))
+
+(defn host-bindings
+  "{service [{:port :host-ip? :target? :override?}]} of `services` from the
+   interpolated `config --format json` document `s` and the raw one `raw`
+   (nil allowed): the host ports each publishes, with the variable that sets
+   the port when the file interpolates one. Pure."
+  [s raw services]
+  (let [doc (json/read-str s)
+        rdoc (when raw (try (json/read-str raw) (catch Exception _unparseable nil)))
+        num (fn [v] (cond (int? v) (long v)
+                          (and (string? v) (re-matches #"\d+" v)) (Long/parseLong v)
+                          :else nil))]
+    (into (sorted-map)
+          (for [svc services
+                :let [ps (get-in doc ["services" svc "ports"])
+                      rps (get-in rdoc ["services" svc "ports"])
+                      bs (vec (keep-indexed
+                               (fn [i p]
+                                 (when-let [n (num (get p "published"))]
+                                   (let [ip (get p "host_ip")
+                                         var (port-var (get (nth rps i nil) "published"))]
+                                     (cond-> {:port n}
+                                       (seq ip) (assoc :host-ip ip)
+                                       (num (get p "target")) (assoc :target (num (get p "target")))
+                                       var (assoc :override var)))))
+                               ps))]
+                :when (seq bs)]
+            [svc bs]))))
+
+(def published-argv
+  "Every running container's name and published ports."
+  ["docker" "ps" "--format" "{{.Names}}\t{{.Ports}}"])
+
+(defn published-listeners
+  "{port {:holder name :kind :container}} of `published-argv` output: the
+   host port of every `ip:port->target/proto` mapping. Pure."
+  [s]
+  (into (sorted-map)
+        (for [line (lines s)
+              :let [[nm ports] (str/split line #"\t" 2)]
+              :when (seq nm)
+              [_ p] (re-seq #":(\d+)->" (or ports ""))]
+          [(Long/parseLong p) {:holder nm :kind :container}])))
+
+(defn listening-ports
+  "#{port} of the LISTEN sockets in a /proc/net/tcp(6) `text`. Pure."
+  [text]
+  (into (sorted-set)
+        (keep (fn [line]
+                (let [[_sl local _remote st] (str/split (str/trim line) #"\s+") ;; pattern-exempt: whitespace split of a kernel table
+                      i (some-> local (str/last-index-of ":"))]
+                  (when (and i (= "0A" st))
+                    (try (Long/parseLong (subs local (inc i)) 16)
+                         (catch NumberFormatException _malformed nil))))))
+        (rest (str/split-lines (or text "")))))
+
+(defn- proc-listening
+  "#{port} something on this host listens on, from /proc/net/tcp and tcp6;
+   #{} when they cannot be read."
+  []
+  (into (sorted-set)
+        (mapcat (fn [f] (try (with-open [r (java.io.BufferedReader. (java.io.FileReader. ^String f))]
+                               (listening-ports (str/join "\n" (doall (line-seq r)))))
+                             (catch Exception _unreadable #{}))))
+        ["/proc/net/tcp" "/proc/net/tcp6"]))
+
 ;; ---------------------------------------------------------------------------
 ;; stacks: networks, labelled projects, labelled containers (IStackEngine)
 ;;
@@ -615,6 +692,30 @@
         (r/ok {})
         (r/map-ok (run exec nil (stats-argv (keys names)) timeout-ms)
                   #(service-cpu names %))))))
+
+(extend-type CliEngine
+  port/IHostPorts
+  ;; friction 20261127233900-75c4a678: what a stack would publish, read
+  ;; interpolated (the port) and raw (the variable that sets it)
+  (-host-bindings [{:keys [exec timeout-ms]} p services]
+    (if (empty? services)
+      (r/ok {})
+      (let [q (assoc p :profile/services (vec services))
+            raw (run exec q (raw-config-argv q) timeout-ms)]
+        (parsed (run exec q (closure-argv q) timeout-ms) :compose/unparseable
+                #(host-bindings % (when (r/ok? raw) (:ok raw)) services)))))
+  ;; a port a container publishes names that container; one only a host
+  ;; process listens on is named as such
+  (-listeners [{:keys [exec timeout-ms]} ports]
+    (let [wanted (set ports)
+          published (run exec nil published-argv timeout-ms)
+          by-container (if (r/ok? published) (published-listeners (:ok published)) {})
+          host (proc-listening)]
+      (r/ok (into (sorted-map)
+                  (for [port wanted
+                        :let [c (get by-container port)]
+                        :when (or c (contains? host port))]
+                    [port (or c {:holder "a host process" :kind :process})]))))))
 
 (defn container-ids-argv
   "Every container of `p`'s compose project, running or not, by label, one

@@ -413,6 +413,28 @@
   [e project m]
   (swap! (:world e) assoc-in [:holds project] m))
 
+(extend-type StubEngine
+  port/IHostPorts
+  ;; {service [Binding]} set with `host-bindings!`; {port {:holder :kind}}
+  ;; set with `listening!`.
+  (-host-bindings [{:keys [world]} p services]
+    (or (fault world :host-bindings)
+        (r/ok (select-keys (get-in @world [:bindings (profile/project p)] {}) services))))
+  (-listeners [{:keys [world]} ports]
+    (or (fault world :listeners)
+        (r/ok (select-keys (:listening @world {}) ports)))))
+
+(defn host-bindings!
+  "Make the services of `project` publish host port bindings `m`
+   ({service [{:port :host-ip :target :override}]})."
+  [e project m]
+  (swap! (:world e) assoc-in [:bindings project] m))
+
+(defn listening!
+  "Make host ports `m` ({port {:holder :kind}}) held by something now."
+  [e m]
+  (swap! (:world e) assoc :listening m))
+
 ;; ---------------------------------------------------------------------------
 ;; IDataExec: `docker exec` into a running container of the world. Every call
 ;; is recorded as [:exec project service argv env]; `exec-fails!` makes an

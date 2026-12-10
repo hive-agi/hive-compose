@@ -115,6 +115,29 @@
         (is (empty? (stub/networks (e c))))
         (is (empty? (:stacks @(:state c))))))))
 
+(deftest a-taken-host-port-is-refused-before-anything-starts
+  ;; friction 20261127233900-75c4a678: plan admitted, stack-up failed at the
+  ;; provider's port 3000 that another container already published
+  (let [c (ctx)]
+    (stub/host-bindings! (e c) "pg" {"db" [{:port 5432 :host-ip "127.0.0.1" :target 5432 :override "PG_HOST_PORT"}]})
+    (stub/listening! (e c) {5432 {:holder "h5wa-xtdb-1" :kind :container}})
+    (let [p (stacks/plan c {:stack "shop"})
+          adm (get-in p [:ok :admission])]
+      (is (r/ok? p))
+      (is (= :compose/host-port-taken (:error adm)))
+      (is (= [{:instance "pg/postgres" :service "db" :port 5432 :host-ip "127.0.0.1"
+               :holder "h5wa-xtdb-1" :override "PG_HOST_PORT"}]
+             (:conflicts adm)))
+      (is (re-find #"PG_HOST_PORT" (:message adm)))
+      (is (re-find #"REFUSED" (get-in p [:ok :text]))))
+    (let [res (stacks/stack-up! c {:stack "shop"})]
+      (is (= :compose/host-port-taken (:error res)))
+      (is (empty? (ups c)) "nothing started")
+      (is (empty? (:stacks @(:state c))) "nothing recorded"))
+    (testing "an instance already running holds its own port: no conflict"
+      (swap! (:world (e c)) assoc-in [:running "pg"] #{"db"})
+      (is (= :ok (get-in (stacks/plan c {:stack "shop"}) [:ok :admission]))))))
+
 (deftest a-down-buries-the-run
   ;; card 20261123154055-78bb6d45: the merge removes a run only for its tombstone
   (let [c (ctx)

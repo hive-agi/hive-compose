@@ -53,6 +53,16 @@
   (-published [e profile]
     "Result<{service #{port}}>: the host ports published by the running containers of the profile's project."))
 
+(defprotocol IHostPorts
+  "Optional engine capability: the host ports services WOULD publish and who
+   holds a host port now, so a stack is refused before its up fails on a port
+   another container or process already binds (friction
+   20261127233900-75c4a678)."
+  (-host-bindings [e profile services]
+    "Result<{service [{:port n :host-ip s? :target n? :override VAR?}]}>: the host ports `services` of the profile's project publish as configured now, with the variable whose value sets each port when the compose file interpolates one (${VAR:-default}).")
+  (-listeners [e ports]
+    "Result<{port {:holder s :kind :container|:process}}>: of `ports`, those something listens on now, and who: the container publishing it, else a host process."))
+
 (defprotocol IContainerAddresses
   "Optional engine capability: the addresses the running containers of a
    project hold on their networks, so the connections they open to the
