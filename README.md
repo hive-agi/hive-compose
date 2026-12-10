@@ -23,6 +23,19 @@ profiles (`config --services`, `config --profiles`) and reports what runs
    :project/ttl-minutes 45}]}                                            ; optional
 ```
 
+A project can also declare itself in its own repository: list the
+repository (or a file) under `:compose/include`, and hive-compose reads
+`<dir>/.hive-compose.edn` there at init and on every `compose reload`.
+Its `:compose/projects`, `:compose/profiles`, `:compose/stacks` and
+`:compose/suites` are added by id (the host config wins on an id both
+name), and a relative `:project/dir` resolves against the file's
+directory. An include that cannot be read is named under `includes` in the
+reload answer.
+
+```clojure
+{:compose/include ["~/PP/funeraria"]}          ; reads ~/PP/funeraria/.hive-compose.edn
+```
+
 ## Use: name a target
 
 ```

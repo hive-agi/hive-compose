@@ -562,7 +562,9 @@
     [:project/activity {:optional true} Activity]
     [:project/generated {:optional true} [:vector GeneratedPath]]
     [:project/provides {:optional true} Provides]
-    [:project/needs {:optional true} Needs]]
+    [:project/needs {:optional true} Needs]
+    ;; the footprint its containers take as a stack consumer (admission)
+    [:project/resources {:optional true} Resources]]
    [:fn {:error/message "a project with :project/compose? false needs one or more :project/programs, none with :program/with"}
     (fn [p] (or (not (false? (:project/compose? p)))
                 (and (seq (:project/programs p))
@@ -633,7 +635,10 @@
    [:compose/suites {:optional true} [:map-of :string Suite]]
    [:compose/default-resources {:optional true} Resources]
    [:compose/budget {:optional true} MemSize]
-   [:compose/host-reserve {:optional true} MemSize]])
+   [:compose/host-reserve {:optional true} MemSize]
+   ;; admission refuses while swap free is under it or load per cpu over it
+   [:compose/min-swap-free {:optional true} MemSize]
+   [:compose/max-load-per-cpu {:optional true} [:and number? [:> 0]]]])
 
 (def InstanceCaps
   "The caps the stack plan resolved for one instance: `:mem` in bytes and

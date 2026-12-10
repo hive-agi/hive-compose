@@ -12,6 +12,7 @@
             [hive-compose.promote.stack-run :as run]
             [hive-compose.promote.wiring :as wiring]
             [hive-compose.scenario.world :as w]
+            [hive-compose.stub :as stub]
             [hive-dsl.result :as r]
             [hive-system.secrets.core :as sec]
             [hive-system.secrets.protocols :as proto]))
@@ -100,6 +101,27 @@
         (is (not (contains? (get-in ws0 ["b" :wiring/env]) "OTEL_EXPORTER_OTLP_ENDPOINT")))
         (is (= (str "hive.run.id=" rid) (get-in ws0 ["b" :wiring/env "OTEL_RESOURCE_ATTRIBUTES"])))
         (is (= rid (get-in ws0 ["b" :wiring/env "HIVE_RUN_ID"])))))))
+
+(deftest s6-each-consumer-service-gets-its-own-service-name
+  "friction 20261123121827-2fe9f59b: stack-up names each compose service of
+   a consumer as its own OTel service, the consumer as hive.consumer."
+  (let [p (assoc-in w/projects ["infra" :project/provides "otel"] {:service "otel" :version "0.41.1"})
+        c (-> (w/ctx {:projects p})
+              ;; the stub engine must model the otel service infra now provides
+              (assoc :engine (stub/engine {} {} (assoc-in w/models ["infra" "otel"] {})))
+              (assoc-in [:settings :compose/stacks "abo"]
+                        {:stack/id "abo" :stack/consumers ["a" "b"] :stack/needs {"otel" {}}}))
+        res (stacks/stack-up! c {:stack "abo" :run "s6svc"})
+        ups (filter #(= :up-project (first %)) (stub/calls (:engine c)))
+        b-up (some #(when (= "b-s6svc" (second %)) %) ups)
+        overrides (get-in b-up [3 :service-overrides])]
+    (is (r/ok? res) (pr-str res))
+    (is (seq overrides) (pr-str b-up))
+    (doseq [[svc o] overrides]
+      (is (= svc (get-in o ["environment" "OTEL_SERVICE_NAME"])))
+      (is (= {"service.name" svc "hive.consumer" "b" "hive.run.id" "s6svc"}
+             (select-keys (otel/parse-resource-attributes (get-in o ["environment" "OTEL_RESOURCE_ATTRIBUTES"]))
+                          ["service.name" "hive.consumer" "hive.run.id"]))))))
 
 (defn- stub-resolver [fetches]
   {:pass (reify proto/ISecretBackend
