@@ -5586,6 +5586,18 @@ components:
           x-source: hand
         host-config-note:
           type: string
+        includes:
+          type: array
+          description: the :compose/include entries read (a file, or a project directory holding .hive-compose.edn),
+            each with its error when it could not be read
+          items:
+            type: object
+            properties:
+              path:
+                type: string
+              error:
+                type: string
+            x-source: hand
         profiles:
           type: array
           items:

@@ -344,6 +344,34 @@
           (is (string? (get-in res [:config-file :error])))))
       (finally (addon/shutdown! a)))))
 
+(deftest a-project-declares-itself-in-its-own-repository
+  ;; friction 20261123121835-70285201: the declaration lived only in the
+  ;; host config.edn, outside every repo
+  (let [dir (temp-dir)
+        repo (io/file dir "funeraria")
+        _ (.mkdirs repo)
+        _ (spit (io/file repo ".hive-compose.edn")
+                (pr-str {:compose/projects [{:project/id "fun-sync" :project/dir "."}]
+                         :compose/stacks {"fun-sync" {:stack/id "fun-sync" :stack/consumers ["fun-sync"]}}}))
+        extra (io/file dir "extra.edn")
+        _ (spit extra (pr-str {:compose/projects [{:project/id "fun-pay" :project/dir (str dir "/pay")}]}))
+        a (sut/make-addon (assoc (config dir (stub/engine {}))
+                                 :compose/swarm? false
+                                 :compose/projects [{:project/id "host-one" :project/dir "/w/h"}]
+                                 :compose/include [(str repo) (str extra) (str dir "/absent")]))]
+    (is (:success? (addon/initialize! a {})))
+    (try
+      (let [s (get-in @(:state a) [:ctx :settings])]
+        (is (= #{"host-one" "fun-sync" "fun-pay"} (set (keys (:compose/projects s)))))
+        (is (= (str repo) (get-in s [:compose/projects "fun-sync" :project/dir]))
+            "a relative dir resolves against the file's directory")
+        (is (contains? (:compose/stacks s) "fun-sync")))
+      (let [res (:body (call a {"command" "reload"}))]
+        (is (= [(str dir "/absent")] (mapv :path (filter :error (:includes res))))
+            "an include that cannot be read is named, never fatal")
+        (is (= 2 (count (remove :error (:includes res))))))
+      (finally (addon/shutdown! a)))))
+
 (deftest reload-applies-project-env-and-files-to-active-sections
   (testing "an edited :project/env and :project/files reach new targets and the sections already up"
     (let [dir (temp-dir)

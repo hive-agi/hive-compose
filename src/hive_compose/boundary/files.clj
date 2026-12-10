@@ -34,6 +34,20 @@
     (read-edn path :compose/host-config-unreadable nil)
     (r/err :compose/host-config-missing {:path path :message (str path " does not exist")})))
 
+(defn read-include
+  "{:path file :dir d :block m} of :compose/include entry `path` (a file, or
+   a directory holding `name`), or {:path :error} when it is missing or does
+   not read as a map. Never throws."
+  [path name]
+  (let [f (io/file path)
+        f (if (.isDirectory f) (io/file f name) f)]
+    (if-not (.isFile f)
+      {:path (str path) :error (str f " does not exist")}
+      (let [res (read-edn (str f) :compose/include-unreadable nil)]
+        (if (and (r/ok? res) (map? (:ok res)))
+          {:path (str f) :dir (str (.getParentFile (.getAbsoluteFile f))) :block (:ok res)}
+          {:path (str f) :error (if (r/err? res) (str (or (:message res) (:error res))) "not a map")})))))
+
 (defn path-state
   "The filesystem's answer for `path` (the preflight's existence port,
    `hive-compose.promote.config/Exists`): :present, :missing, or :unknown

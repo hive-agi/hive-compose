@@ -251,6 +251,49 @@
               (str/replace #"/+\z" "")
               (as-> s (if (str/ends-with? s "/runs") (subs s 0 (- (count s) 5)) s)))))
 
+(def include-file
+  "The file a project repository declares itself in (friction
+   20261123121835-70285201): a :compose/include path naming a directory reads
+   this file inside it."
+  ".hive-compose.edn")
+
+(defn- as-id-map
+  "{id m} of `xs` (a vector of maps keyed by `k`, or already a map)."
+  [k xs]
+  (cond (map? xs) xs
+        (sequential? xs) (into {} (map (juxt k identity)) xs)
+        :else {}))
+
+(defn- rebase-dir
+  "`dir` resolved against `base` (the include file's directory) when relative;
+   a ~ path or an absolute one is kept as written."
+  [base dir]
+  (let [d (str dir)]
+    (if (or (str/starts-with? d "/") (str/starts-with? d "~"))
+      d
+      (let [p (.normalize (.toPath (java.io.File. (str base "/" d))))]
+        (str p)))))
+
+(defn merge-include
+  "Config `cfg` with include block `block` (read from a file in directory
+   `base`) merged in: its :compose/projects, :compose/profiles, :compose/stacks
+   and :compose/suites are added by id; a relative :project/dir or
+   :profile/dir resolves against `base`. What `cfg` declares itself wins on
+   an id both name. Other keys of `block` are ignored: host-wide settings stay
+   in the host config. Pure."
+  [cfg block base]
+  (let [proj (fn [p] (cond-> p (:project/dir p) (update :project/dir #(rebase-dir base %))))
+        prof (fn [p] (cond-> p (:profile/dir p) (update :profile/dir #(rebase-dir base %))))
+        add (fn [cfg k id-k f]
+              (if-let [xs (get block k)]
+                (assoc cfg k (merge (update-vals (as-id-map id-k xs) f) (as-id-map id-k (get cfg k))))
+                cfg))]
+    (-> cfg
+        (add :compose/projects :project/id proj)
+        (add :compose/profiles :profile/id prof)
+        (add :compose/stacks :stack/id identity)
+        (add :compose/suites :suite/id identity))))
+
 (defn history-file
   "Path of the flake history file: `:compose/history-file` expanded against
    `home`, else `flake-history.ednl` beside the state file `state-file`."

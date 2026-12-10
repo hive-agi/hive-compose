@@ -64,10 +64,26 @@
 ;; ---------------------------------------------------------------------------
 ;; context
 
-(defn- build-settings
-  "Result<Settings> from merged config `cfg`, reading the profiles file."
+(defn- with-includes
+  "{:cfg cfg' :includes [{:path :error?}]}: `cfg` with every
+   :compose/include entry (a file, or a project directory holding
+   .hive-compose.edn) merged in (`config/merge-include`): a project declares
+   itself in its own repository (friction 20261123121835-70285201). An entry
+   that cannot be read is named under :includes with its :error, never fatal."
   [cfg]
-  (let [home (System/getProperty "user.home")]
+  (let [home (System/getProperty "user.home")
+        rows (for [p (:compose/include cfg)
+                   :let [path (str/replace (str p) #"^~(?=/|$)" home)]]
+               (files/read-include path config/include-file))]
+    {:cfg (reduce (fn [c {:keys [block dir]}] (if block (config/merge-include c block dir) c)) cfg rows)
+     :includes (mapv #(select-keys % [:path :error]) rows)}))
+
+(defn- build-settings
+  "Result<Settings> from merged config `cfg` (its :compose/include files
+   merged in, see `with-includes`), reading the profiles file."
+  [cfg]
+  (let [home (System/getProperty "user.home")
+        cfg (:cfg (with-includes cfg))]
     (r/let-ok [file-profiles (files/read-profiles (config/profiles-file cfg home))]
       (config/settings cfg file-profiles home))))
 
@@ -502,6 +518,8 @@
                                                     (str/join ", " (map name (:restart-required diff))))))}
                   ;; which host config file was read, and whether the host's loaded copy differs
                   config-file (assoc :config-file config-file)
+                  ;; project-local declarations read (:compose/include), each with its error
+                  (seq (:compose/include cfg)) (assoc :includes (:includes (with-includes cfg)))
                   (:differs-from-host? config-file)
                   (assoc :host-config-note "config.edn on disk differs from the copy hive-mcp holds in memory: this reload used the file; other hive-mcp readers see the edit after `project config reload`")
                   (empty? diff) (assoc :note "the declared config matches what was running; nothing changed")
