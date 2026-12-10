@@ -4538,6 +4538,13 @@ components:
               outcome-unknown:
                 type: boolean
             x-source: hand
+        released-holders:
+          type: array
+          items:
+            type: string
+          description: unowned sections (no claim; inputs assumed or no configured preset or project names
+            them) whose ownership of the shared services this allow_shared call released
+          x-source: hand
         ownership-check:
           type: object
           properties:

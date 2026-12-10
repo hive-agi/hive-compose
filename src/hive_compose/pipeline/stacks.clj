@@ -73,7 +73,7 @@
 
 
 (defn- persist! [{:keys [state save!]}]
-  (when save! (save! (select-keys @state [:active :current :stacks :preexisting :stack-tombstones]))))
+  (when save! (save! (select-keys @state [:active :current :stacks :preexisting :stack-tombstones :section-tombstones]))))
 
 (defn- now [ctx] ((:now ctx)))
 

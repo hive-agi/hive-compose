@@ -82,6 +82,8 @@
     (contains? st :stacks) (assoc :stacks (or (:stacks st) {}))
     ;; per-run tombstones: the only way a run leaves the merge (promote.sync)
     (contains? st :stack-tombstones) (assoc :stack-tombstones (or (:stack-tombstones st) {}))
+    ;; sections taken down on purpose, which adopt! leaves alone (ops/entomb)
+    (contains? st :section-tombstones) (assoc :section-tombstones (or (:section-tombstones st) {}))
     (contains? st :preexisting) (assoc :preexisting (or (:preexisting st) {}))))
 
 (defn sync-state!

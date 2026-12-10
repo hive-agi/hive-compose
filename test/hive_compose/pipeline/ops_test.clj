@@ -137,6 +137,32 @@
     (ops/reap! c)
     (is (= #{} (stub/running (:engine c) "blog")) "adopted stacks are reaped like any other")))
 
+(deftest an-explicit-down-is-never-re-adopted
+  ;; friction 20261122170129-1383e172: api was taken down by hand, postgres
+  ;; kept running for web, and the next adopt took api back as a holder
+  (let [c (ctx)]
+    (ops/up! c "api")
+    (ops/up! c "web")
+    (is (r/ok? (ops/down! c "api" :down)))
+    (is (= #{"postgres" "web"} (stub/running (:engine c) "shop")))
+    (is (= [] (ops/adopt! c)) "api's shared postgres runs, but api was taken down on purpose")
+    (is (not (contains? (:active @(:state c)) "api")))
+    (is (= ["api"] (get-in @(:saved c) [:section-tombstones "api" :removed])) "the tombstone is persisted")
+    (testing "an up clears the tombstone"
+      (ops/up! c "api")
+      (is (not (contains? (:section-tombstones @(:state c)) "api"))))
+    (testing "once nothing of it runs, the tombstone goes and a later start is adopted again"
+      (ops/down! c "api" :down)
+      (ops/down! c "web" :down)
+      (is (= [] (ops/adopt! c)))
+      (is (not (contains? (:section-tombstones @(:state c)) "api")))
+      (swap! (:world (:engine c)) assoc-in [:running "shop"] #{"api"})
+      (is (= ["api"] (ops/adopt! c))))
+    (testing "a service the down removed running again (started outside) ends the tombstone"
+      (ops/down! c "api" :down)
+      (swap! (:world (:engine c)) assoc-in [:running "shop"] #{"api" "postgres"})
+      (is (some #{"api"} (ops/adopt! c))))))
+
 (deftest status-reports-the-countdown
   (let [c (ctx)]
     (ops/up! c "web")
