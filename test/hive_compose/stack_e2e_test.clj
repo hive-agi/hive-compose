@@ -17,7 +17,11 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [hive-compose.adapter.cli :as cli]
+            [hive-compose.adapter.suite-runner :as sr]
+            [hive-compose.adapter.tempo :as tempo]
             [hive-compose.pipeline.stacks :as stacks]
+            [hive-compose.pipeline.suites :as suites]
+            [hive-compose.pipeline.why :as why]
             [hive-compose.port :as port]
             [hive-dsl.result :as r])
   (:import (java.net URI)
@@ -178,6 +182,68 @@
   (doseq [n (run-networks engine run)]
     (port/-network-rm! engine n)))
 
+;; ---------------------------------------------------------------- suite and why
+
+(def orders-suite
+  "orders-suite (test/resources/e2e/suite) against project orders: case
+   orders.place_good_order passes (billing invoices the order), case
+   orders.place_boom_order fails on purpose (sku boom, a 500)."
+  {:suite/id "orders-suite"
+   :suite/image "hive-compose-e2e/suite:dev"
+   :suite/projects ["orders"]
+   :suite/env {"ORDERS_URL" "http://orders:8080" "BILLING_URL" "http://billing:8080"
+               "INVOICE_WAIT_S" "45" "REPORT_FORMAT" "junit"}
+   :suite/report-format :junit
+   :suite/timeout-ms 300000})
+
+(defn- suite-and-why!
+  "Run orders-suite on the live run `run` (compose test reuses it, so the
+   run stays up) and ask why for the failing case. The suite container runs
+   on orders' view network; billing is a consumer, not a capability, so it
+   is not on that network: the test attaches it under the alias `billing`
+   for the good case's invoice check, and detaches it afterwards."
+  [ctx run]
+  (let [engine (:engine ctx)
+        tag "hc11e2e"
+        orders-net (str "hive-" run "-orders")
+        billing (container-of engine (str tag "billing-" run) "billing")
+        tempo-port (host-port (container-of engine (str tag "otel") "otel") 3200)
+        state-dir (temp-dir "hc11-runs")
+        ctx (assoc (assoc-in ctx [:settings :compose/suites "orders-suite"] orders-suite)
+                   :state-dir state-dir
+                   :suite-runner (sr/make-runner {})
+                   :trace-query (tempo/make-query {:base-url (str "http://127.0.0.1:" tempo-port)}))]
+    (is (some? tempo-port) "otel publishes Tempo on a host port")
+    (is (zero? (:exit (sh/sh "docker" "network" "connect" "--alias" "billing" orders-net billing)))
+        "billing joins orders' view network for the suite")
+    (try
+      (let [res (suites/test! ctx {:suites "orders-suite" :projects "orders" :run run})
+            a (or (:ok res) res)
+            cell (first (:cells a))]
+        (is (r/ok? res) (pr-str (select-keys res [:error :message :hint :run])))
+        (testing "JUnit: one case passes, one fails"
+          (is (= :failed (:status a)) (pr-str (select-keys a [:status :exit :summary])))
+          (is (= 1 (:exit a)))
+          (is (true? (:reused? a)) "the live run was reused")
+          (is (= {:passed 1 :failed 1}
+                 (select-keys (get-in cell [:report :report/totals]) [:passed :failed]))
+              (pr-str (select-keys cell [:status :report :reason :output])))
+          (is (= {"orders.place_good_order" :passed "orders.place_boom_order" :failed}
+                 (into {} (map (fn [c] [(last (str/split (:case/id c) #"/")) (:case/status c)]))
+                       (get-in cell [:report :report/cases])))))
+        (testing "why returns the failing span"
+          ;; Tempo ingests asynchronously: ask until the span is there
+          (let [w (eventually 90000 #(let [w (why/why! ctx {:test "orders.place_boom_order" :run run})]
+                                       (when (get-in w [:ok :why/failing-span]) w)))
+                b (:ok w)]
+            (is (some? b) "why found a failing span within 90 s")
+            (is (= "orders validate" (get-in b [:why/failing-span :span/name])) (pr-str (:why/failing-span b)))
+            (is (= "sku boom rejected" (get-in b [:why/failing-span :span/status-message])))
+            (is (= run (:why/run b)))
+            (is (str/includes? (slurp (get-in b [:why/files :md])) "sku boom rejected")))))
+      (finally
+        (sh/sh "docker" "network" "disconnect" orders-net billing)))))
+
 ;; ---------------------------------------------------------------- the proof
 
 (deftest ^:integration shared-kafka-private-kafka-otel-everywhere
@@ -259,7 +325,9 @@
                     (is (not (contains? (networks-of shared-kafka) c-net)) "the shared kafka never joins C's network")
                     (is (contains? (networks-of private-kafka) c-net) "C's private kafka does")
                     (is (not (contains? (networks-of private-kafka) (str "hive-" run "-billing")))
-                        "and the private kafka never joins B's network")))))))
+                        "and the private kafka never joins B's network")))))
+            (testing "a suite fails on purpose and why explains it"
+              (suite-and-why! ctx run))))
         (let [down (stacks/stack-down! ctx {:run run})]
           (is (r/ok? down) (pr-str down))
           (testing "down leaves nothing of the run"
