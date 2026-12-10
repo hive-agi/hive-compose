@@ -4200,6 +4200,8 @@ components:
       - compose/forbidden-origin
       - compose/held-by-another-section
       - compose/history-unreadable
+      - compose/host-config-missing
+      - compose/host-config-unreadable
       - compose/history-unwritable
       - compose/holders-disagree
       - compose/inconsistent-resolution
@@ -5564,8 +5566,23 @@ components:
         source:
           enum:
           - config-source
+          - host-config-file
           - host-config
           - none
+          description: host-config-file, the host config file read afresh; host-config, the copy hive-mcp holds
+            in memory (only when the file could not be read, see config-file error)
+        config-file:
+          type: object
+          properties:
+            path:
+              type: string
+            differs-from-host?:
+              type: boolean
+            error:
+              type: string
+          x-source: hand
+        host-config-note:
+          type: string
         profiles:
           type: array
           items:

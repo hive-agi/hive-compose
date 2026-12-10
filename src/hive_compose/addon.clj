@@ -78,18 +78,56 @@
    with no host it answers {}."
   (addon-host/soft 'hive-mcp.addons.core/addon-declared-config (constantly {})))
 
-(defn- declared-config
-  "{:block m :source s}: the addon config block as declared NOW and where it
-   came from. `:compose/config-source` (a 0-arity fn, for tests and non-MCP
-   hosts) when `base` carries one, else the host's declared-config reader.
-   Anything but a map counts as {}."
+(defn- host-config-file
+  "Path of the host config file the declared block is read from at reload:
+   `:compose/host-config-file`, else the host's own path
+   (hive-mcp.config.io/config-path, a string var), else
+   ~/.config/hive-mcp/config.edn."
   [base]
-  (let [own (:compose/config-source base)
-        m (if own (own) (host-declared-config addon-id-value))]
-    {:block (if (map? m) m {})
-     :source (cond own :config-source
-                   (map? m) :host-config
-                   :else :none)}))
+  (or (:compose/host-config-file base)
+      (let [v (some-> (addon-host/resolve-var 'hive-mcp.config.io/config-path) deref)]
+        (when (string? v) v))
+      (str (System/getProperty "user.home") "/.config/hive-mcp/config.edn")))
+
+(defn- file-block
+  "{:block m :path p} of the addon block in the host config FILE at `path`
+   (`:addons \"hive.compose\"`, {} when absent), or {:error msg :path p} when
+   the file is missing or does not read as a map. References are left as
+   written (the addon renders them itself)."
+  [path]
+  (let [res (files/read-host-config path)]
+    (if (and (r/ok? res) (map? (:ok res)))
+      (let [m (get-in (:ok res) [:addons addon-id-value])]
+        {:block (if (map? m) m {}) :path path})
+      {:error (if (r/err? res) (str (or (:message res) (:error res))) "not a map") :path path})))
+
+(defn- declared-config
+  "{:block m :source s :config-file {..}?}: the addon config block as declared
+   NOW and where it came from. `:compose/config-source` (a 0-arity fn, for
+   tests and non-MCP hosts) when `base` carries one. Else, with `disk?`
+   (reload), the host config FILE read afresh (friction
+   20261123121830-71404302: the host keeps the config it loaded in memory, so
+   an edit was invisible until `project config reload`); :config-file says
+   which file and whether the host's loaded copy differs from it, and a file
+   that cannot be read falls back to the host's copy with :config-file :error.
+   Else (init) the host's declared-config reader. Anything but a map counts
+   as {}."
+  ([base] (declared-config base false))
+  ([base disk?]
+   (let [own (:compose/config-source base)
+         host-read (or (:compose/host-declared-config base) #(host-declared-config addon-id-value))
+         host (fn [] (let [m (host-read)] (if (map? m) m {})))]
+     (cond
+       own (let [m (own)] {:block (if (map? m) m {}) :source :config-source})
+       disk? (let [{:keys [block error path]} (file-block (host-config-file base))
+                   held (host)]
+               (if error
+                 {:block held :source :host-config :config-file {:path path :error error}}
+                 {:block block :source :host-config-file
+                  :config-file {:path path :differs-from-host? (not= block held)}}))
+       :else (let [m (host-read)]
+               {:block (if (map? m) m {})
+                :source (if (map? m) :host-config :none)})))))
 
 (defn- merged-config
   "The config the addon runs on: `seed`, then the declared block, then the
@@ -97,16 +135,20 @@
    host built it by merging the block declared at that time (`declared-then`)
    under its options, so the entries it still holds unchanged from that block
    are dropped and the block declared now takes their place. One function for
-   init and reload, so a reload sees exactly what a fresh init would."
-  [seed runtime-config declared-then]
-  (let [base (merge (:addon/config seed) seed (:addon/config runtime-config))
-        own (into {} (remove (fn [[k v]] (and (contains? declared-then k)
-                                              (= v (get declared-then k)))))
-                  runtime-config)
-        {:keys [block source]} (declared-config (merge base own))]
-    {:cfg (merge base block own)
-     :declared block
-     :source source}))
+   init and reload, so a reload sees exactly what a fresh init would; `disk?`
+   (reload) reads the declared block from the host config file itself (see
+   `declared-config`)."
+  ([seed runtime-config declared-then] (merged-config seed runtime-config declared-then false))
+  ([seed runtime-config declared-then disk?]
+   (let [base (merge (:addon/config seed) seed (:addon/config runtime-config))
+         own (into {} (remove (fn [[k v]] (and (contains? declared-then k)
+                                                (= v (get declared-then k)))))
+                   runtime-config)
+         {:keys [block source config-file]} (declared-config (merge base own) disk?)]
+     (cond-> {:cfg (merge base block own)
+              :declared block
+              :source source}
+       config-file (assoc :config-file config-file)))))
 
 (defn- build-ctx
   "The context. Unless `:compose/save!` is injected, every save merges with the
@@ -435,7 +477,7 @@
   [{:keys [state seed]}]
   (locking state
     (let [{:keys [runtime-config declared ctx] old-cfg :cfg} @state
-          {:keys [cfg source]} (merged-config seed runtime-config declared)
+          {:keys [cfg source config-file]} (merged-config seed runtime-config declared true)
           api-changed? (not= (api/config old-cfg) (api/config cfg))
           old (:settings ctx)]
       (r/let-ok [settings (build-settings cfg)]
@@ -456,6 +498,10 @@
                                          (seq (:restart-required diff))
                                          (conj (str "settings applied at the next initialize!: "
                                                     (str/join ", " (map name (:restart-required diff))))))}
+                  ;; which host config file was read, and whether the host's loaded copy differs
+                  config-file (assoc :config-file config-file)
+                  (:differs-from-host? config-file)
+                  (assoc :host-config-note "config.edn on disk differs from the copy hive-mcp holds in memory: this reload used the file; other hive-mcp readers see the edit after `project config reload`")
                   (empty? diff) (assoc :note "the declared config matches what was running; nothing changed")
                   ;; {section [var]}: remembered call env whose declared value the reload changed
                   (seq dropped) (assoc :call-env-dropped dropped))))))))

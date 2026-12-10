@@ -160,6 +160,8 @@
    :compose/not-initialized 503
    :compose/invalid-config 503
    :compose/profiles-unreadable 503
+   :compose/host-config-missing 503
+   :compose/host-config-unreadable 503
    :compose/no-history 503
    :compose/no-compose-file 503
    :compose/program-needs-command 503

@@ -25,6 +25,15 @@
   [path]
   (read-edn path :compose/profiles-unreadable nil))
 
+(defn read-host-config
+  "Result<map-or-nil> of the host config file (config.edn) at `path`, read
+   afresh: what `reload` declares from (friction 20261123121830-71404302). A
+   missing file is :compose/host-config-missing."
+  [path]
+  (if (.exists (io/file path))
+    (read-edn path :compose/host-config-unreadable nil)
+    (r/err :compose/host-config-missing {:path path :message (str path " does not exist")})))
+
 (defn path-state
   "The filesystem's answer for `path` (the preflight's existence port,
    `hive-compose.promote.config/Exists`): :present, :missing, or :unknown

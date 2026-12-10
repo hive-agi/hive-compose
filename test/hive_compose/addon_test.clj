@@ -292,6 +292,38 @@
               "B's profile is in the running settings and A's is gone"))
         (finally (addon/shutdown! a))))))
 
+(deftest reload-rereads-the-host-config-file-from-disk
+  ;; friction 20261123121830-71404302: the host's cached config hid an edit
+  ;; of config.edn until `project config reload` ran first
+  (let [dir (temp-dir)
+        host-file (io/file dir "config.edn")
+        stale-host {:compose/profiles [{:profile/id "api" :profile/dir "/w/shop"}]}
+        _ (spit host-file (pr-str {:addons {"hive.compose" stale-host}}))
+        a (sut/make-addon (assoc (config dir (stub/engine {}))
+                                 :compose/profiles nil
+                                 :compose/host-config-file (str host-file)
+                                 ;; the host's in-memory copy, never refreshed here
+                                 :compose/host-declared-config (constantly stale-host)))]
+    (is (:success? (addon/initialize! a stale-host)))
+    (try
+      (let [same (:body (call a {"command" "reload"}))]
+        (is (= ["api"] (:profiles same)))
+        (is (= "host-config-file" (:source same)))
+        (is (string? (:note same))))
+      (spit host-file (pr-str {:addons {"hive.compose" {:compose/profiles [{:profile/id "escala" :profile/dir "/w/escala"}]}}}))
+      (let [res (:body (call a {"command" "reload"}))]
+        (is (= ["escala"] (:profiles res)) "the edit on disk is what reload runs on")
+        (is (= "host-config-file" (:source res)))
+        (is (= (str host-file) (get-in res [:config-file :path])))
+        (is (true? (get-in res [:config-file :differs-from-host?]))
+            "the answer says the host's loaded copy is older than the file"))
+      (testing "an unreadable file falls back to the host's copy and says why"
+        (spit host-file "{:addons {")
+        (let [res (:body (call a {"command" "reload"}))]
+          (is (= "host-config" (:source res)))
+          (is (string? (get-in res [:config-file :error])))))
+      (finally (addon/shutdown! a)))))
+
 (deftest reload-applies-project-env-and-files-to-active-sections
   (testing "an edited :project/env and :project/files reach new targets and the sections already up"
     (let [dir (temp-dir)
