@@ -34,13 +34,19 @@
     (read-edn path :compose/host-config-unreadable nil)
     (r/err :compose/host-config-missing {:path path :message (str path " does not exist")})))
 
+(defn- include-file
+  "The file :compose/include entry `path` names: `path` itself, or `name`
+   inside it when it is a directory."
+  [path name]
+  (let [f (io/file path)]
+    (if (.isDirectory f) (io/file f name) f)))
+
 (defn read-include
   "{:path file :dir d :block m} of :compose/include entry `path` (a file, or
    a directory holding `name`), or {:path :error} when it is missing or does
    not read as a map. Never throws."
   [path name]
-  (let [f (io/file path)
-        f (if (.isDirectory f) (io/file f name) f)]
+  (let [f (include-file path name)]
     (if-not (.isFile f)
       {:path (str path) :error (str f " does not exist")}
       (let [res (read-edn (str f) :compose/include-unreadable nil)]

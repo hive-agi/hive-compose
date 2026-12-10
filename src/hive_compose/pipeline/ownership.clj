@@ -144,6 +144,27 @@
                      (catch Throwable _ nil))]
         (when (r/ok? res) (:ok res))))))
 
+(defn- overridden
+  "Result of `f` run with consent over the holders `found`: the ok answer
+   carries :shared-overridden (each holder with its :outcome read from the
+   container ids before and after, or :outcome-unknown) and, when unowned
+   holders were released, :released-holders."
+  [ctx p found f]
+  (let [shared (vec (distinct (mapcat :services found)))
+        before (container-ids ctx p shared)
+        res (f)
+        after (when (and before (r/ok? res)) (container-ids ctx p shared))
+        ;; consent given: an unowned holder no longer holds what this call recreated
+        released (when (r/ok? res)
+                   (ops/forget-sections! ctx (keep #(when (:unowned? %) (:section %)) found)))]
+    (r/map-ok res #(cond-> (assoc % :shared-overridden
+                                  (mapv (fn [h]
+                                          (cond-> (select-keys h [:section :agents :services :reason])
+                                            after (assoc :outcome (ownership/outcomes (:services h) before after))
+                                            (not after) (assoc :outcome-unknown true)))
+                                        found))
+                     (seq released) (assoc :released-holders released)))))
+
 (defn guarded
   "Run `f` (a thunk answering a Result) unless another live section holds what
    call `mode` on `p` would recreate; `allow?` runs it anyway and the ok
@@ -166,19 +187,6 @@
             f)]
     (cond
       (and found (not allow?)) (refusal p found)
-      found (let [shared (vec (distinct (mapcat :services found)))
-                  before (container-ids ctx p shared)
-                  res (f)
-                  after (when (and before (r/ok? res)) (container-ids ctx p shared))
-                  ;; consent given: an unowned holder no longer holds what this call recreated
-                  released (when (r/ok? res)
-                             (ops/forget-sections! ctx (keep #(when (:unowned? %) (:section %)) found)))]
-              (r/map-ok res #(cond-> (assoc % :shared-overridden
-                                            (mapv (fn [h]
-                                                    (cond-> (select-keys h [:section :agents :services :reason])
-                                                      after (assoc :outcome (ownership/outcomes (:services h) before after))
-                                                      (not after) (assoc :outcome-unknown true)))
-                                                  found))
-                               (seq released) (assoc :released-holders released))))
+      found (overridden ctx p found f)
       (r/err? c) (r/map-ok (f) #(assoc % :ownership-check (select-keys c [:error :message :category])))
       :else (f))))

@@ -38,11 +38,11 @@
 (defn- entomb
   "State `st` remembering that section `id` was taken down on purpose at `now`
    (friction 20261122170129-1383e172): `removed` are the services that down
-   took away. `adopt!` never takes such a section back while what it shared
-   with others still runs; the tombstone ends when one of `removed` runs again
-   (somebody started it), when nothing of the section runs any more, at an up
-   of the section, or after a week. Pure."
-  [st id project removed now]
+   took away from `project`. `adopt!` never takes such a section back while
+   what it shared with others still runs; the tombstone ends when one of
+   `removed` runs again (somebody started it), when nothing of the section
+   runs any more, at an up of the section, or after a week. Pure."
+  [st id {:keys [project removed now]}]
   (update st :section-tombstones
           #(assoc (sync/compact-tombstones (or % {}) now sync/default-tombstone-ttl-ms)
                   id {:at now :project project :removed (vec removed)})))
@@ -762,7 +762,7 @@
             res (execute! ctx p step)
             stopped (when (r/ok? res) (stop-programs! ctx id #{}))]
         (when (r/ok? res)
-          (swap! (:state ctx) #(-> % (forget id) (entomb id (profile/project p) (:services step) ((:now ctx))))))
+          (swap! (:state ctx) #(-> % (forget id) (entomb id {:project (profile/project p) :removed (:services step) :now ((:now ctx))}))))
         (persist! ctx)
         (r/map-ok res (fn [o] (cond-> (-> (step-report (assoc step :result res)) (assoc :out (:out o)))
                                 (seq stopped) (assoc :programs stopped))))))))

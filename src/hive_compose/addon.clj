@@ -337,6 +337,44 @@
       (with-warnings (run-command a command params)
         [(select-keys checked [:unknown :did-you-mean :valid :hint])]))))
 
+(def ^:private tool-properties
+  "The compose tool's inputSchema properties, one per param."
+  {"command" {:type "string" :enum commands}
+   "target" {:type "string" :description "[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name, or a,b"}
+   "profile" {:type "string" :description "[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id"}
+   "no_deps" {:type "boolean" :description "[up|switch] start only the named services, not their depends_on (which must already run)"}
+   "wait" {:type "boolean" :description "[up|switch|stack-up|test] wait until the started services are healthy (stack-up and test: default true)"}
+   "recreate" {:type "boolean" :description "[restart] recreate the containers (up --force-recreate --no-deps) instead of restarting them in place"}
+   "allow_orphans" {:type "boolean" :description "[up|switch|restart|claim] go ahead although processes a dead docker daemon left running still hold the section's volumes or ports (refused by default, naming them)"}
+   "allow_shared" {:type "boolean" :description "[up|switch|restart|claim] recreate a service another live section holds (refused by default, naming the holder section and its agents)"}
+   "env" {:type "object" :description "[up|switch|restart|build] extra environment for compose interpolation, e.g. {\"HOST_GATEWAY_IP\": \"192.168.1.5\"}; a value {\"pass\": \"<store path>\"} is read from pass when the containers are created (or, for build, when the build runs: a secret interpolated into a build arg stays in the image history), and shown only as pass:<path>. The section remembers it for later up/restart/reaper passes (status call-env-keys); a null value (\"VAR\": null) forgets VAR (a no-op when not remembered); a reload that changes VAR's declared value forgets it too"}
+   "services" {:type "string" :description "[build] the services to build, a,b (default every service of the section's closure that declares build:); each must be in the section and declare build:"}
+   "no_cache" {:type "boolean" :description "[build] build without the layer cache (--no-cache)"}
+   "pull" {:type "boolean" :description "[build] pull newer base images first (--pull)"}
+   "project" {:type "string" :description "[targets] scope the listing to these configured projects (A,B; default every one: a scoped call never reads a project it was not asked about); [touch] with no target: only the sections of this project; [nrepl] only this project's routes; [flaky] only runs against this project"}
+   "suite" {:type "string" :description "[flaky] only cases of this suite"}
+   "limit" {:type "integer" :description "[flaky] how many ranked cases (default 20)"}
+   "agent" {:type "string" :description "[claim|release] the agent claiming; defaults to the caller's agent_id"}
+   "note" {:type "string" :description "[claim] what the agent works on (required with ttl_minutes)"}
+   "ttl_minutes" {:type "integer" :description "[claim] make it a WAVE claim: live for this many minutes (at most :compose/claim-max-ttl-minutes, default 480) whether or not the owner (an agent or a coordinator, agent=coordinator:..) stays in the swarm; claim again to move its end, release to end it now"}
+   "volumes" {:type "boolean" :description "[stack-down] also remove the named volumes of the run's own consumer compose projects (never a provider's); without it they are named under kept-volumes"}
+   "stop" {:type "boolean" :description "[release] stop the section now when no claim is left (what other sections need stays up)"}
+   "path" {:type "string" :description "[nrepl] a file or directory: answers the shared nREPL that drives it"}
+   "tail" {:type "integer" :description "[logs] lines per service (default 100)"}
+   "stack" {:type "string" :description "[stack-up|stack-down|stack-status|plan] stack id under :compose/stacks"}
+   "test" {:type "string" :description "[why] the failed test: a case id (orders.place_boom_order) or <suite>/<project>/<case>"}
+   "run" {:type "string" :description "[stack-up|stack-down|stack-status|plan|faults|why|test] the stack run id, ^[a-z0-9]{3,40}$ (stack-up default <stack><6 hex>, test default test<6 hex>); claim/release a run with target=stack:<run>"}
+   "suites" {:type "string" :description "[test] suite ids under :compose/suites, X,Y (default all)"}
+   "projects" {:type "string" :description "[test] projects under test, A,B (default every project a selected suite applies to)"}
+   "keep_up" {:type "boolean" :description "[test] keep the stack up even when every cell passed (a failed matrix always stays up)"}
+   "dry_run" {:type "boolean" :description "[test|adopt] test: answer the matrix, the stack plan and every runner spec; start nothing. adopt: answer what would be adopted; change no state"}
+   "variants" {:type "string" :description "[test] only these env variants of the suites that declare :suite/variants, a,b (default every variant); each selected suite with variants must declare every named one, else refused; a suite without variants runs once. The variant env reaches the suite RUNNER only, never the stack's consumers (no restart or re-env per variant)"}
+   "skip_fails" {:type "boolean" :description "[test] a skipped case fails its cell (the case stays skipped in the report); default each suite's :suite/skip-fails?, else false"}
+   "all" {:type "boolean" :description "[test] run the whole matrix (every suite against every project its suites apply to) when neither suites nor projects is given; without it such a call is refused, naming what it would run (dry_run plans it anyway)"}
+   "op" {:type "string" :enum ["add" "remove" "reset" "list"] :description "[faults] what to do (default list)"}
+   "proxy" {:type "string" :description "[faults] proxy name <consumer>.<capability>"}
+   "toxic" {:type "object" :description "[faults] {type, attributes, stream, toxicity, name}: type latency|timeout|bandwidth|reset_peer|slow_close|limit_data|slicer"}})
+
 (defn tool [a]
   {:name "compose"
    :description (str "docker compose sections for local development. Name a TARGET (a service or native compose "
@@ -370,41 +408,7 @@
                      "the host's own keys are always accepted (" (api/host-params-line) "), and a null value is no param. "
                      "command=help lists every command with its params.")
    :inputSchema {:type "object"
-                 :properties {"command" {:type "string" :enum commands}
-                              "target" {:type "string" :description "[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name, or a,b"}
-                              "profile" {:type "string" :description "[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id"}
-                              "no_deps" {:type "boolean" :description "[up|switch] start only the named services, not their depends_on (which must already run)"}
-                              "wait" {:type "boolean" :description "[up|switch|stack-up|test] wait until the started services are healthy (stack-up and test: default true)"}
-                              "recreate" {:type "boolean" :description "[restart] recreate the containers (up --force-recreate --no-deps) instead of restarting them in place"}
-                              "allow_orphans" {:type "boolean" :description "[up|switch|restart|claim] go ahead although processes a dead docker daemon left running still hold the section's volumes or ports (refused by default, naming them)"}
-                              "allow_shared" {:type "boolean" :description "[up|switch|restart|claim] recreate a service another live section holds (refused by default, naming the holder section and its agents)"}
-                              "env" {:type "object" :description "[up|switch|restart|build] extra environment for compose interpolation, e.g. {\"HOST_GATEWAY_IP\": \"192.168.1.5\"}; a value {\"pass\": \"<store path>\"} is read from pass when the containers are created (or, for build, when the build runs: a secret interpolated into a build arg stays in the image history), and shown only as pass:<path>. The section remembers it for later up/restart/reaper passes (status call-env-keys); a null value (\"VAR\": null) forgets VAR (a no-op when not remembered); a reload that changes VAR's declared value forgets it too"}
-                              "services" {:type "string" :description "[build] the services to build, a,b (default every service of the section's closure that declares build:); each must be in the section and declare build:"}
-                              "no_cache" {:type "boolean" :description "[build] build without the layer cache (--no-cache)"}
-                              "pull" {:type "boolean" :description "[build] pull newer base images first (--pull)"}
-                              "project" {:type "string" :description "[targets] scope the listing to these configured projects (A,B; default every one: a scoped call never reads a project it was not asked about); [touch] with no target: only the sections of this project; [nrepl] only this project's routes; [flaky] only runs against this project"}
-                              "suite" {:type "string" :description "[flaky] only cases of this suite"}
-                              "limit" {:type "integer" :description "[flaky] how many ranked cases (default 20)"}
-                              "agent" {:type "string" :description "[claim|release] the agent claiming; defaults to the caller's agent_id"}
-                              "note" {:type "string" :description "[claim] what the agent works on (required with ttl_minutes)"}
-                              "ttl_minutes" {:type "integer" :description "[claim] make it a WAVE claim: live for this many minutes (at most :compose/claim-max-ttl-minutes, default 480) whether or not the owner (an agent or a coordinator, agent=coordinator:..) stays in the swarm; claim again to move its end, release to end it now"}
-                              "volumes" {:type "boolean" :description "[stack-down] also remove the named volumes of the run's own consumer compose projects (never a provider's); without it they are named under kept-volumes"}
-                              "stop" {:type "boolean" :description "[release] stop the section now when no claim is left (what other sections need stays up)"}
-                              "path" {:type "string" :description "[nrepl] a file or directory: answers the shared nREPL that drives it"}
-                              "tail" {:type "integer" :description "[logs] lines per service (default 100)"}
-                              "stack" {:type "string" :description "[stack-up|stack-down|stack-status|plan] stack id under :compose/stacks"}
-                              "test" {:type "string" :description "[why] the failed test: a case id (orders.place_boom_order) or <suite>/<project>/<case>"}
-                              "run" {:type "string" :description "[stack-up|stack-down|stack-status|plan|faults|why|test] the stack run id, ^[a-z0-9]{3,40}$ (stack-up default <stack><6 hex>, test default test<6 hex>); claim/release a run with target=stack:<run>"}
-                              "suites" {:type "string" :description "[test] suite ids under :compose/suites, X,Y (default all)"}
-                              "projects" {:type "string" :description "[test] projects under test, A,B (default every project a selected suite applies to)"}
-                              "keep_up" {:type "boolean" :description "[test] keep the stack up even when every cell passed (a failed matrix always stays up)"}
-                              "dry_run" {:type "boolean" :description "[test|adopt] test: answer the matrix, the stack plan and every runner spec; start nothing. adopt: answer what would be adopted; change no state"}
-                              "variants" {:type "string" :description "[test] only these env variants of the suites that declare :suite/variants, a,b (default every variant); each selected suite with variants must declare every named one, else refused; a suite without variants runs once. The variant env reaches the suite RUNNER only, never the stack's consumers (no restart or re-env per variant)"}
-                              "skip_fails" {:type "boolean" :description "[test] a skipped case fails its cell (the case stays skipped in the report); default each suite's :suite/skip-fails?, else false"}
-                              "all" {:type "boolean" :description "[test] run the whole matrix (every suite against every project its suites apply to) when neither suites nor projects is given; without it such a call is refused, naming what it would run (dry_run plans it anyway)"}
-                              "op" {:type "string" :enum ["add" "remove" "reset" "list"] :description "[faults] what to do (default list)"}
-                              "proxy" {:type "string" :description "[faults] proxy name <consumer>.<capability>"}
-                              "toxic" {:type "object" :description "[faults] {type, attributes, stream, toxicity, name}: type latency|timeout|bandwidth|reset_peer|slow_close|limit_data|slicer"}}
+                 :properties tool-properties
                  :required ["command"]}
    :handler (fn [params]
               (result->content (dispatch a (str (param params "command")) params)))})

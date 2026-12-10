@@ -233,6 +233,48 @@
        {:lines [] :anchored? false :hits 0}
        {:lines (vec (take max-log-lines (map ls keep))) :anchored? true :hits (count hits)}))))
 
+(defn- window-text
+  "Log `text` cut to window `w` (with `slack` ms), joined back into one text."
+  [text w slack]
+  (str/join "\n" (log-window text w slack)))
+
+(defn bundle-logs
+  "{service [line]} of `logs` for a case: anchored on the case's own `tokens`
+   when a service log repeats one (friction 20261123124454-26ebcb19), else
+   the case window `w` (with `slack` ms), clipped. Pure."
+  [logs tokens w slack]
+  (let [anch (when (seq tokens)
+               (into {} (keep (fn [[svc text]]
+                                (let [a (anchored-extract (window-text text w slack) tokens)]
+                                  (when (:anchored? a) [svc (:lines a)]))))
+                     logs))]
+    (if (seq anch)
+      (into (sorted-map) anch)
+      (into (sorted-map)
+            (keep (fn [[svc text]]
+                    (let [ls (clip-lines (log-window text w slack))]
+                      (when (seq ls) [svc ls]))))
+            logs))))
+
+(defn log-anchor
+  "What `bundle-logs` anchored the extract on: {:anchored? true :tokens} or
+   {:anchored? false :reason ..}. Pure."
+  [logs tokens w slack]
+  (cond
+    (empty? tokens) {:anchored? false :reason "the case message carries no id or code a log could repeat: the extract is the case window"}
+    (some (fn [[_ text]] (:anchored? (anchored-extract (window-text text w slack) tokens))) logs)
+    {:anchored? true :tokens tokens}
+    :else {:anchored? false :tokens tokens
+           :reason "no service log in the case window repeats the case's tokens: the extract is the case window"}))
+
+(defn- failing-span-row
+  "The bundle's :why/failing-span: span `s` of trace `t`, reduced."
+  [t s]
+  (assoc (select-keys s [:span/id :span/service :span/name :span/status
+                         :span/status-message :span/attrs :span/start-ms
+                         :span/duration-ms])
+         :trace/id (:trace/id t)))
+
 (defn bundle
   "The FailureBundle of one failed case (see the ns doc). `in`:
      :case        a Report case {:case/id :case/name :case/status :case/message ..}
@@ -249,6 +291,7 @@
   [{:keys [case test-id cell-result traces logs plan window slack-ms]}]
   (let [w (case-window window cell-result)
         slack (or slack-ms default-slack-ms)
+        tokens (case-tokens case)
         [t s] (failing-span traces)
         b {:why/test-id (or test-id (:case/id case))
            :why/run (:run/id cell-result)
@@ -257,35 +300,11 @@
                                         :case/message :case/time-s])
            :why/cell (cell-row cell-result)
            :why/traces (mapv trace-row (sort-by :trace/id traces))
-           ;; anchored on the case's own tokens when a service log repeats one
-           ;; (friction 20261123124454-26ebcb19), else the case window
-           :why/logs (let [tokens (case-tokens case)
-                           anch (when (seq tokens)
-                                  (into {} (keep (fn [[svc text]]
-                                                   (let [a (anchored-extract (str/join "\n" (log-window text w slack)) tokens)]
-                                                     (when (:anchored? a) [svc (:lines a)]))))
-                                        logs))]
-                       (if (seq anch)
-                         (into (sorted-map) anch)
-                         (into (sorted-map)
-                               (keep (fn [[svc text]]
-                                       (let [ls (clip-lines (log-window text w slack))]
-                                         (when (seq ls) [svc ls]))))
-                               logs)))
-           :why/log-anchor (let [tokens (case-tokens case)]
-                             (cond
-                               (empty? tokens) {:anchored? false :reason "the case message carries no id or code a log could repeat: the extract is the case window"}
-                               (some (fn [[_ text]] (:anchored? (anchored-extract (str/join "\n" (log-window text w slack)) tokens))) logs)
-                               {:anchored? true :tokens tokens}
-                               :else {:anchored? false :tokens tokens
-                                      :reason "no service log in the case window repeats the case's tokens: the extract is the case window"}))
+           :why/logs (bundle-logs logs tokens w slack)
+           :why/log-anchor (log-anchor logs tokens w slack)
            :why/span-path (if s (span-path t s) [])}
         b (cond-> b
-            s (assoc :why/failing-span
-                     (assoc (select-keys s [:span/id :span/service :span/name :span/status
-                                            :span/status-message :span/attrs :span/start-ms
-                                            :span/duration-ms])
-                            :trace/id (:trace/id t)))
+            s (assoc :why/failing-span (failing-span-row t s))
             plan (assoc :why/plan (plan-summary plan)))]
     (assoc b :why/summary (summary-line b))))
 
