@@ -241,9 +241,20 @@
   (let [o (dissoc (stack-opts params) :wait?)]
     (config/mark-plan (stacks/plan ctx o) (:settings ctx) (:stack o) (:exists? ctx))))
 
+(defn why-answer
+  "What the `why` verb answers of bundle `b` (friction
+   20261123124454-26ebcb19): the paths, the summary, the case, the gaps, the
+   span path and how many log lines each service has in the bundle files,
+   never the logs, traces or markdown themselves (they cost the caller tens
+   of thousands of tokens and the files already hold them). Pure."
+  [b]
+  (cond-> (select-keys b [:why/test-id :why/run :why/summary :why/case :why/files :why/gaps
+                          :why/span-path :why/failing-span :why/log-anchor])
+    (seq (:why/logs b)) (assoc :why/log-lines (into (sorted-map) (map (fn [[s ls]] [s (count ls)])) (:why/logs b)))))
+
 (defn- why [{:keys [ctx]} params]
   (r/map-ok (why/why! ctx {:test (str-param params "test") :run (str-param params "run")})
-            #(dissoc % :why/markdown)))
+            why-answer))
 
 (defn- restart
   "A target is restarted from the live section holding its services (its

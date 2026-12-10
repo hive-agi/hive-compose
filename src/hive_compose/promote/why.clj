@@ -202,6 +202,37 @@
   (merge (select-keys cell-result [:suite/id :project :status :exit])
          (select-keys (:oom cell-result) [:oom/service :oom/cap :oom/line])))
 
+(defn case-tokens
+  "The distinctive tokens of case `c`'s message that a service log may repeat
+   (friction 20261123124454-26ebcb19): UUIDs, long hex ids, and numbers of
+   four digits or more that are not years. Distinct, in order. Pure."
+  [c]
+  (let [m (str (:case/message c) "\n" (:case/text c))
+        uuids (re-seq #"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b" m)
+        hexes (re-seq #"(?i)\b[0-9a-f]*[a-f][0-9a-f]*[0-9][0-9a-f]*\b" m)
+        nums (re-seq #"\b\d{4,}\b" m)
+        in-uuid? (fn [t] (some #(str/includes? % t) uuids))]
+    (vec (distinct (concat uuids
+                           (filter #(and (>= (count %) 12) (not (in-uuid? %))) hexes)
+                           (remove #(or (in-uuid? %) (re-matches #"(19|20)\d\d" %)) nums))))))
+
+(defn anchored-extract
+  "{:lines [..] :anchored? bool :hits n}: the lines of log `text` holding one
+   of `tokens`, each with `context` lines before and after, in order, at most
+   `max-log-lines`; :anchored? false (and no lines) when no token occurs.
+   Pure."
+  ([text tokens] (anchored-extract text tokens 5))
+  ([text tokens context]
+   (let [ls (vec (remove str/blank? (str/split-lines (str text))))
+         hit? (fn [l] (some #(str/includes? l %) tokens))
+         hits (keep-indexed (fn [i l] (when (hit? l) i)) ls)
+         keep (into (sorted-set) (for [i hits j (range (- i context) (+ i context 1))
+                                       :when (< -1 j (count ls))]
+                                   j))]
+     (if (empty? hits)
+       {:lines [] :anchored? false :hits 0}
+       {:lines (vec (take max-log-lines (map ls keep))) :anchored? true :hits (count hits)}))))
+
 (defn bundle
   "The FailureBundle of one failed case (see the ns doc). `in`:
      :case        a Report case {:case/id :case/name :case/status :case/message ..}
@@ -226,11 +257,28 @@
                                         :case/message :case/time-s])
            :why/cell (cell-row cell-result)
            :why/traces (mapv trace-row (sort-by :trace/id traces))
-           :why/logs (into (sorted-map)
-                           (keep (fn [[svc text]]
-                                   (let [ls (clip-lines (log-window text w slack))]
-                                     (when (seq ls) [svc ls]))))
-                           logs)
+           ;; anchored on the case's own tokens when a service log repeats one
+           ;; (friction 20261123124454-26ebcb19), else the case window
+           :why/logs (let [tokens (case-tokens case)
+                           anch (when (seq tokens)
+                                  (into {} (keep (fn [[svc text]]
+                                                   (let [a (anchored-extract (str/join "\n" (log-window text w slack)) tokens)]
+                                                     (when (:anchored? a) [svc (:lines a)]))))
+                                        logs))]
+                       (if (seq anch)
+                         (into (sorted-map) anch)
+                         (into (sorted-map)
+                               (keep (fn [[svc text]]
+                                       (let [ls (clip-lines (log-window text w slack))]
+                                         (when (seq ls) [svc ls]))))
+                               logs)))
+           :why/log-anchor (let [tokens (case-tokens case)]
+                             (cond
+                               (empty? tokens) {:anchored? false :reason "the case message carries no id or code a log could repeat: the extract is the case window"}
+                               (some (fn [[_ text]] (:anchored? (anchored-extract (str/join "\n" (log-window text w slack)) tokens))) logs)
+                               {:anchored? true :tokens tokens}
+                               :else {:anchored? false :tokens tokens
+                                      :reason "no service log in the case window repeats the case's tokens: the extract is the case window"}))
            :why/span-path (if s (span-path t s) [])}
         b (cond-> b
             s (assoc :why/failing-span
