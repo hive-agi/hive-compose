@@ -201,6 +201,26 @@
         [(otel/otlp-env {:run-id run :service (schema/slug consumer)
                          :endpoint (str "http://" alias ":" (:otlp-grpc otel/ports))})]))))
 
+(defn otel-service-overrides
+  "{service {\"environment\" {OTEL_SERVICE_NAME s OTEL_RESOURCE_ATTRIBUTES a}}}
+   for each of `services` of consumer `consumer` whose wiring env `env`
+   carries the OTLP env (`otlp-envs`): service.name is the compose service,
+   and the consumer is kept as resource attribute hive.consumer, the run id
+   and every other attribute as `env` has them (friction
+   20261123121827-2fe9f59b: a consumer of 13 services reported them all
+   under one name). {} when `env` carries no OTEL_SERVICE_NAME. Pure."
+  [consumer services env]
+  (if-not (get env "OTEL_SERVICE_NAME")
+    {}
+    (let [attrs (otel/parse-resource-attributes (get env "OTEL_RESOURCE_ATTRIBUTES"))]
+      (into (sorted-map)
+            (for [s services]
+              [s {"environment"
+                  {"OTEL_SERVICE_NAME" s
+                   "OTEL_RESOURCE_ATTRIBUTES"
+                   (otel/render-resource-attributes
+                    (assoc attrs "service.name" s "hive.consumer" (str consumer)))}}])))))
+
 (defn without-provided
   "`services` of a consumer minus what its own provided instances (`ips`,
    hc-4 `:consumer/provider-of`) run, their depends_on closures included: a

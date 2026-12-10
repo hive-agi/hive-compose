@@ -88,6 +88,24 @@
          (run/sparing-preexisting {:services ["a" "b"]} ["a"])))
   (is (= {:services ["a"]} (run/sparing-preexisting {:services ["a"]} []))))
 
+(deftest each-consumer-service-is-its-own-otel-service
+  ;; friction 20261123121827-2fe9f59b: every container of fun-sync reported
+  ;; OTEL_SERVICE_NAME=fun-sync, so Tempo could not tell its services apart
+  (let [env {"OTEL_SERVICE_NAME" "fun-sync"
+             "OTEL_RESOURCE_ATTRIBUTES" "hive.run.id=p2sync01,service.name=fun-sync,deployment.environment=e2e"
+             "OTEL_EXPORTER_OTLP_ENDPOINT" "http://otel:4317"}
+        o (hive-compose.promote.stack-run/otel-service-overrides "fun-sync" ["sisf-sync" "sisf-ledger"] env)]
+    (is (= #{"sisf-sync" "sisf-ledger"} (set (keys o))))
+    (is (= "sisf-ledger" (get-in o ["sisf-ledger" "environment" "OTEL_SERVICE_NAME"])))
+    (let [attrs (hive-compose.promote.otel/parse-resource-attributes
+                 (get-in o ["sisf-sync" "environment" "OTEL_RESOURCE_ATTRIBUTES"]))]
+      (is (= "sisf-sync" (get attrs "service.name")))
+      (is (= "fun-sync" (get attrs "hive.consumer")) "the consumer kept as its own attribute")
+      (is (= "p2sync01" (get attrs "hive.run.id")) "why still correlates by run")
+      (is (= "e2e" (get attrs "deployment.environment"))))
+    (is (= {} (hive-compose.promote.stack-run/otel-service-overrides "x" ["a"] {"HIVE_RUN_ID" "r"}))
+        "a consumer bound to no otel instance gets nothing")))
+
 (deftest idle-runs
   (let [ttls {:ttl-ms 100 :orphan-ttl-ms 10 :claim-ttl-ms 50}]
     (is (= ["old"] (run/idle-runs {"old" {:last-touch 0} "new" {:last-touch 90}} 100 ttls)))

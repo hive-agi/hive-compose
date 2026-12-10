@@ -900,7 +900,9 @@ paths:
     post:
       operationId: adopt
       summary: take charge of running containers no section owns
-      description: take charge of running containers no section owns
+      description: take charge of running containers no section owns (a preset taken down on purpose stays down
+        while what it shared runs for others). dry_run answers would-adopt (each section with its services) and
+        changes no state
       tags:
       - sections
       x-hive-call-op: adopt
@@ -4008,7 +4010,8 @@ components:
           description: '[build] pull newer base images first (--pull)'
         dry_run:
           type: boolean
-          description: '[test] answer the matrix, the stack plan and every runner spec; start nothing'
+          description: '[test|adopt] test: answer the matrix, the stack plan and every runner spec; start nothing.
+            adopt: answer what would be adopted; change no state'
         env:
           description: '[up|switch|restart|build] extra environment for compose interpolation, e.g. {"HOST_GATEWAY_IP":
             "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created (or,
@@ -4197,6 +4200,10 @@ components:
       - compose/forbidden-origin
       - compose/held-by-another-section
       - compose/history-unreadable
+      - compose/host-config-missing
+      - compose/host-config-unreadable
+      - compose/host-port-taken
+      - compose/host-pressure
       - compose/history-unwritable
       - compose/holders-disagree
       - compose/inconsistent-resolution
@@ -4275,6 +4282,7 @@ components:
       - compose/secret-unresolved
       - compose/shared-reset-without-tenancy
       - compose/stack-down-incomplete
+      - compose/stack-up-cancelled
       - compose/stacks-unsupported
       - compose/state-unreadable
       - compose/state-unwritable
@@ -4538,6 +4546,13 @@ components:
               outcome-unknown:
                 type: boolean
             x-source: hand
+        released-holders:
+          type: array
+          items:
+            type: string
+          description: unowned sections (no claim; inputs assumed or no configured preset or project names
+            them) whose ownership of the shared services this allow_shared call released
+          x-source: hand
         ownership-check:
           type: object
           properties:
@@ -5554,8 +5569,35 @@ components:
         source:
           enum:
           - config-source
+          - host-config-file
           - host-config
           - none
+          description: host-config-file, the host config file read afresh; host-config, the copy hive-mcp holds
+            in memory (only when the file could not be read, see config-file error)
+        config-file:
+          type: object
+          properties:
+            path:
+              type: string
+            differs-from-host?:
+              type: boolean
+            error:
+              type: string
+          x-source: hand
+        host-config-note:
+          type: string
+        includes:
+          type: array
+          description: the :compose/include entries read (a file, or a project directory holding .hive-compose.edn),
+            each with its error when it could not be read
+          items:
+            type: object
+            properties:
+              path:
+                type: string
+              error:
+                type: string
+            x-source: hand
         profiles:
           type: array
           items:
@@ -5665,6 +5707,30 @@ components:
           type: array
           items:
             type: string
+        dry-run:
+          type: boolean
+          description: dry_run=true answered the plan; no state changed
+        would-adopt:
+          type: array
+          description: dry_run only (ops/adopt-plan-view)
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              project:
+                type: string
+              services:
+                type: array
+                items:
+                  type: string
+              needs:
+                type: array
+                items:
+                  type: string
+              inputs:
+                type: string
+            x-source: hand
       required:
       - adopted
       x-source: hand
@@ -6109,9 +6175,14 @@ components:
       x-source: generated
     Req_adopt:
       type: object
-      additionalProperties: true
-      description: takes no params
+      properties:
+        dry_run:
+          type: boolean
+          description: '[test|adopt] test: answer the matrix, the stack plan and every runner spec; start nothing.
+            adopt: answer what would be adopted; change no state'
+      additionalProperties: false
       x-source: generated
+      x-params-from: hive-compose.addon/command-params (the API refuses any other key)
     Req_projects:
       type: object
       additionalProperties: true
@@ -6183,6 +6254,10 @@ components:
     Req_stack-down:
       type: object
       properties:
+        volumes:
+          type: boolean
+          description: '[stack-down] also remove the named volumes of the run''s own consumer compose projects
+            (never a provider''s); without it they are named under kept-volumes'
         run:
           type: string
           description: '[stack-up|stack-down|stack-status|plan|faults|why|test] the stack run id, ^[a-z0-9]{3,40}$
@@ -6242,7 +6317,8 @@ components:
             plans it anyway)'
         dry_run:
           type: boolean
-          description: '[test] answer the matrix, the stack plan and every runner spec; start nothing'
+          description: '[test|adopt] test: answer the matrix, the stack plan and every runner spec; start nothing.
+            adopt: answer what would be adopted; change no state'
         keep_up:
           type: boolean
           description: '[test] keep the stack up even when every cell passed (a failed matrix always stays up)'

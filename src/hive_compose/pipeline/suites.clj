@@ -200,7 +200,7 @@
   (update spec :env env/rendered))
 
 (defn- persist! [{:keys [state save!]}]
-  (when save! (save! (select-keys @state [:active :current :stacks :preexisting :stack-tombstones]))))
+  (when save! (save! (select-keys @state [:active :current :stacks :preexisting :stack-tombstones :section-tombstones]))))
 
 (defn- suite-consumer? [c] (boolean (re-find #"^suite:" (str c))))
 

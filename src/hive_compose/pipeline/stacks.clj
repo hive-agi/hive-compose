@@ -48,7 +48,8 @@
             [hive-compose.promote.wiring :as wiring]
             [hive-compose.schema :as schema]
             [hive-dsl.result :as r]
-            [malli.core :as m])
+            [malli.core :as m]
+            [hive-compose.promote.hostports :as hostports])
   (:import (java.security SecureRandom)))
 
 ;; SPDX-License-Identifier: MIT
@@ -73,7 +74,7 @@
 
 
 (defn- persist! [{:keys [state save!]}]
-  (when save! (save! (select-keys @state [:active :current :stacks :preexisting :stack-tombstones]))))
+  (when save! (save! (select-keys @state [:active :current :stacks :preexisting :stack-tombstones :section-tombstones]))))
 
 (defn- now [ctx] ((:now ctx)))
 
@@ -279,6 +280,144 @@
                    running
                    (others-mem ctx budget)))
 
+(defn- ok-read
+  "The Result `thunk` answers when it is ok, else nil; a throw is nil too."
+  [thunk]
+  (let [x (try (thunk) (catch Throwable _ nil))]
+    (when (and x (r/ok? x)) x)))
+
+(defn- instance-bindings
+  "The host bindings the services of instance plan `ip` (its closure
+   included) publish, nil when there are none or they cannot be read."
+  [ctx engine ip]
+  (let [proj (project-of ctx (:instance/provider ip))
+        svcs (vec (distinct (concat (:instance/services ip) (:instance/needs ip))))
+        b (when (and proj (seq svcs))
+            (ok-read #(port/-host-bindings engine (target/project-profile proj) svcs)))]
+    (when (seq (:ok b)) (:ok b))))
+
+(defn port-conflicts
+  "[Conflict] (`promote.hostports/conflicts`) of the instances of `sp` that
+   would START (not in `running`, ids already up or held by a live run, which
+   hold their own ports): the host ports their services publish that a
+   container or process holds now. [] when the engine cannot tell
+   (no IHostPorts) or a read failed: the preflight never blocks on its own
+   failure. Reads only (friction 20261127233900-75c4a678)."
+  [ctx sp running]
+  (let [engine (:engine ctx)]
+    (if-not (satisfies? port/IHostPorts engine)
+      []
+      (let [wanted (for [[iid ip] (sort-by key (:stack/instances sp))
+                         :when (not (contains? running iid))
+                         :let [b (instance-bindings ctx engine ip)]
+                         :when b]
+                     {:instance iid :bindings b})
+            ports (into (sorted-set) (for [{:keys [bindings]} wanted [_ bs] bindings {:keys [port]} bs] port))
+            ls (when (seq ports) (ok-read #(port/-listeners engine ports)))]
+        (if ls
+          (hostports/conflicts wanted (:ok ls))
+          [])))))
+
+(defn consumer-mem
+  "{consumer bytes} of the container consumers of `sp` whose project declares
+   `:project/resources {:mem ..}`: the footprint its containers take, which
+   the instance budget never counted (friction 20261123131731-0efefcbd)."
+  [ctx sp]
+  (into (sorted-map)
+        (for [c (keys (:stack/consumers sp))
+              :when (run/container-consumer? c)
+              :let [m (some-> (project-of ctx (run/consumer-project-id c)) :project/resources :mem
+                              resources/parse-mem)]
+              :when m]
+          [c m])))
+
+(defn- host-pressure-reading
+  "{:swap-free :swap-total :load1 :cpus} from the context's host when it
+   answers IHostPressure, else nil."
+  [ctx]
+  (when-let [h (:host-memory ctx)]
+    (when (satisfies? port/IHostPressure h)
+      (let [x (try (port/-pressure h) (catch Throwable _ nil))]
+        (when (and x (r/ok? x)) (:ok x))))))
+
+(defn- swap-problem
+  "[{:basis :swap ..}] when swap free is under `min-swap` bytes, else nil."
+  [min-swap {:keys [swap-free swap-total]}]
+  (when (and min-swap swap-free (pos? (or swap-total 0)) (< swap-free min-swap))
+    [{:basis :swap :swap-free swap-free :swap-total swap-total :min-swap-free min-swap}]))
+
+(defn- load-problem
+  "[{:basis :load ..}] when the load per cpu is over `max-load`, else nil."
+  [max-load {:keys [load1 cpus]}]
+  (when (and max-load load1 (pos? (or cpus 0)) (> (/ load1 cpus) max-load))
+    [{:basis :load :load1 load1 :cpus cpus :max-load-per-cpu max-load}]))
+
+(defn pressure-problems
+  "[{:basis :swap|:load ..}] of reading `p` against `settings`
+   (:compose/min-swap-free bytes or \"1g\", :compose/max-load-per-cpu). Pure."
+  [settings p]
+  (vec (concat (swap-problem (resources/parse-mem (:compose/min-swap-free settings)) p)
+               (load-problem (:compose/max-load-per-cpu settings) p))))
+
+(defn- admit-consumers
+  "Result<Budget>: `b` (admitted) with the consumers' footprint (`consumer-mem`)
+   added to the host demand: refused as :compose/over-budget basis :host when
+   instances still to start plus consumers exceed MemAvailable minus
+   :compose/host-reserve."
+  [ctx b sp running]
+  (let [cm (consumer-mem ctx sp)
+        lims (resources/limits (:settings ctx) nil (mem-available ctx))
+        host (:host lims)
+        inst (- (:budget/total-mem b)
+                (reduce + 0 (keep (fn [[id c]] (when (contains? (set running) id) (resources/inst-mem c)))
+                                  (:budget/instances b))))
+        demand (+ inst (reduce + 0 (vals cm)))]
+    (if (and host (seq cm) (> demand host))
+      (r/err :compose/over-budget
+             {:basis :host :limit host :total-mem demand :over (- demand host)
+              :consumers cm :available (:available lims) :reserve (:reserve lims)
+              :message (str "the stack needs " (resources/human-mem demand) " (instances to start "
+                            (resources/human-mem inst) " plus consumers "
+                            (resources/human-mem (reduce + 0 (vals cm))) ") but the host has "
+                            (resources/human-mem host) " above its reserve")})
+      (r/ok b))))
+
+(defn- pressure-line
+  "One problem of `pressure-problems` as the refusal message names it."
+  [{:keys [basis] :as p}]
+  (case basis
+    :swap (str "swap free " (resources/human-mem (:swap-free p))
+               " of " (resources/human-mem (:swap-total p))
+               ", under " (resources/human-mem (:min-swap-free p)))
+    :load (str "load " (:load1 p) " on " (:cpus p)
+               " cpus, over " (:max-load-per-cpu p) " per cpu")))
+
+(defn- admit-pressure
+  "Result<Budget>: `b` when the host's swap and load (`pressure-problems`) are
+   within the settings, else :compose/host-pressure naming each problem."
+  [ctx b]
+  (let [probs (some->> (host-pressure-reading ctx) (pressure-problems (:settings ctx)))]
+    (if (seq probs)
+      (r/err :compose/host-pressure
+             {:pressure probs
+              :message (str "the host is under pressure: " (str/join "; " (map pressure-line probs)))
+              :hint "wait for the host to calm down, or raise :compose/min-swap-free / :compose/max-load-per-cpu"})
+      (r/ok b))))
+
+(defn preflight
+  "Result<Budget>: `admit`, the consumers' declared footprint against the
+   host (`admit-consumers`), the host's swap and load (`pressure-problems`,
+   :compose/host-pressure), then the host-port preflight (`port-conflicts`,
+   :compose/host-port-taken naming each port, its holder and the variable
+   that moves it), all before anything is recorded or started. `in`:
+   {:stack stack-id :budget Budget :plan StackPlan :running #{instance-id}}."
+  [ctx {stack-id :stack budget :budget sp :plan running :running}]
+  (r/let-ok [b (admit ctx stack-id budget running)
+             b (admit-consumers ctx b sp running)
+             b (admit-pressure ctx b)]
+    (let [found (port-conflicts ctx sp running)]
+      (if (seq found) (hostports/refusal found) (r/ok b)))))
+
 (defn- service-facts
   "{service {:image :java-tool-options :mem-limit}} of `services` of the
    provider of `ip`, {} when the engine cannot tell."
@@ -378,8 +517,12 @@
                ;; as its instance (shared or private), never again as the consumer
                services (r/ok (run/without-provided all (map #(get-in sp [:stack/instances %])
                                                             (:consumer/provider-of cp))))
-               _ (port/-up-project! engine (run/consumer-spec settings (:stack/run sp) (:stack/id sp) c services w
-                                                              (injected-vars settings c w) wait?))]
+               ;; each compose service is its own OTel service, the consumer a
+               ;; resource attribute (friction 20261123121827-2fe9f59b)
+               _ (port/-up-project! engine (run/with-overrides
+                                            (run/consumer-spec settings (:stack/run sp) (:stack/id sp) c services w
+                                                               (injected-vars settings c w) wait?)
+                                            (run/otel-service-overrides c services (:wiring/env w))))]
       (r/ok {:consumer c :network (:wiring/network w)
              :compose-project (run/consumer-compose-project settings c (:stack/run sp))
              :services services}))))
@@ -424,15 +567,85 @@
       (run-exists rid)
       (do (persist! ctx) (r/ok rid)))))
 
+(defn- cancelled?
+  "True when a stack-down asked run `rid` to stop while it was starting."
+  [ctx rid]
+  (boolean (get-in @(:state ctx) [:stacks rid :cancel-requested?])))
+
+(defn- step!
+  "Run `f` as step `label` of starting run `rid`: recorded as the run's :step
+   (stack-status shows it), refused as :compose/stack-up-cancelled when a
+   stack-down asked the run to stop."
+  [ctx rid label f]
+  (if (cancelled? ctx rid)
+    (r/err :compose/stack-up-cancelled {:run rid :before label})
+    (do (record! ctx rid #(assoc % :step label))
+        (f))))
+
+(declare down-run!)
+
+(defn- start-consumer!
+  "Result<row>: container consumer `c` of run `rid` up, as step
+   `consumer <c>`. Recorded BEFORE its up: a failed up leaves containers that
+   stack-down must still remove. `run` is `start-run!`'s."
+  [ctx engine {:keys [rid sp ws wait?]} c]
+  (step! ctx rid (str "consumer " c)
+         (fn []
+           (record! ctx rid #(assoc-in % [:consumers c]
+                                       {:compose-project (run/consumer-compose-project
+                                                          (:settings ctx) c rid)}))
+           (r/map-ok (up-consumer! ctx engine sp ws c wait?)
+                     (fn [row] (record! ctx rid #(assoc-in % [:consumers c]
+                                                           (select-keys row [:compose-project :services])))
+                       row)))))
+
+(defn- start-run!
+  "Result<{:run :stack :instances :consumers :networks}>: the recorded run
+   `rid` of `stack-id` (plan `sp`, wirings `ws`) started: its view networks,
+   its instances in start order, then its container consumers, each a step
+   a stack-down may cancel before it begins."
+  [ctx engine {:keys [rid stack-id sp wait? budget] :as run}]
+  (let [consumers (vec (filter run/container-consumer? (keys (:stack/consumers sp))))]
+    (r/let-ok [nets (all-ok #(port/-network-create! engine % (stack/labels rid stack-id))
+                            (:stack/networks sp))
+               instances (all-ok (fn [{:step/keys [id]}]
+                                   (step! ctx rid (str "instance " id)
+                                          #(up-instance! ctx engine (get-in sp [:stack/instances id]) wait? budget)))
+                                 (filter #(= :instance (:step/kind %)) (:stack/start-order sp)))
+               cs (all-ok #(start-consumer! ctx engine run %) consumers)]
+      (if (cancelled? ctx rid)
+        (r/err :compose/stack-up-cancelled {:run rid :before "done"})
+        (r/ok {:run rid :stack stack-id :instances instances :consumers cs
+               :networks (mapv :network nets)})))))
+
+(defn- settle-run!
+  "The answer of stack-up! for run `rid` from `res`, `start-run!`'s Result:
+   ok marks the run :up; a cancel takes down what it started; any other
+   error leaves the run :partial for stack-down! to release."
+  [ctx engine rid res]
+  (cond
+    (r/ok? res) (do (record! ctx rid #(-> % (assoc :status :up) (dissoc :step))) res)
+    (= :compose/stack-up-cancelled (:error res))
+    (let [down (down-run! ctx engine rid)]
+      (cond-> (assoc res :run rid :message "a stack-down cancelled this stack-up; what it had started was taken down")
+        (r/err? down) (assoc :down down :hint (str "taking it down failed; stack-down run=" rid " again"))))
+    :else (do (record! ctx rid #(assoc % :status :partial))
+              (assoc res :run rid :hint (str "the run is recorded as partial; stack-down run=" rid " releases it")))))
+
 (defn stack-up!
   "Result<{:run :stack :instances [..] :consumers [..] :networks [..]}>: run
    stack `stack` (`opts` {:stack id :run id? :wait? (default true) :claim
-   {agent {:seen ms? :note s?}}?}). The run is recorded before anything
-   starts, so a failure midway answers an error carrying `:run` that
-   stack-down! releases. With `:claim` the run is recorded already claimed by
-   those agents, in the same swap that records it (hc-8 test! holds its run
-   from its first instant). Holds the stack lock throughout; a run id already
-   recorded answers :compose/run-exists."
+   {agent {:seen ms? :note s?}}?}). The run is recorded :starting before
+   anything starts, with the :step it is in, so stack-status tells starting
+   from failed; a failure midway leaves it :partial and answers an error
+   carrying `:run` that stack-down! releases. A stack-down! of the run while
+   it starts marks it cancelled and answers at once; the up stops before its
+   next step, takes down what it started and answers
+   :compose/stack-up-cancelled (friction 20261123131731-0efefcbd). With
+   `:claim` the run is recorded already claimed by those agents, in the same
+   swap that records it (hc-8 test! holds its run from its first instant).
+   Holds the stack lock throughout; a run id already recorded answers
+   :compose/run-exists."
   [ctx {stack-id :stack run-id :run wait? :wait? extra :extra claim :claim :or {wait? true}}]
   (serialized ctx
     (r/let-ok [engine (stack-engine ctx)
@@ -443,38 +656,20 @@
                running (running-footprints engine (:settings ctx) sp)
                ;; hc-16a: refused before anything is recorded or started; under
                ;; the stack lock, so no other up is admitted against the same room
-               _ (admit ctx stack-id budget (running-instances ctx sp running))
+               _ (preflight ctx {:stack stack-id :budget budget :plan sp
+                                 :running (running-instances ctx sp running)})
                t (r/ok (now ctx))
                _ (claim-run! ctx rid (cond-> {:stack/id stack-id :run rid :started-at t :last-touch t
                                               :plan sp :budget budget :networks (:stack/networks sp)
-                                              :consumers {} :status :partial}
+                                              :consumers {} :status :starting :step "networks"}
                                        ;; claimed from the moment it is recorded: no
                                        ;; window in which the run is up and unclaimed
                                        (seq claim) (assoc :claims (into {} (for [[a c] claim]
                                                                              [a (merge {:since t :seen t} c)]))))
                              running (probed-footprints sp) (section-held ctx))]
-      (let [consumers (vec (filter run/container-consumer? (keys (:stack/consumers sp))))
-            res (r/let-ok [nets (all-ok #(port/-network-create! engine % (stack/labels rid stack-id))
-                                        (:stack/networks sp))
-                           instances (all-ok (fn [{:step/keys [id]}]
-                                               (up-instance! ctx engine (get-in sp [:stack/instances id]) wait? budget))
-                                             (filter #(= :instance (:step/kind %)) (:stack/start-order sp)))
-                           cs (all-ok (fn [c]
-                                        ;; recorded BEFORE its up: a failed up leaves
-                                        ;; containers that stack-down must still remove
-                                        (record! ctx rid #(assoc-in % [:consumers c]
-                                                                    {:compose-project (run/consumer-compose-project
-                                                                                       (:settings ctx) c rid)}))
-                                        (r/map-ok (up-consumer! ctx engine sp ws c wait?)
-                                                  (fn [row] (record! ctx rid #(assoc-in % [:consumers c]
-                                                                                        (select-keys row [:compose-project :services])))
-                                                    row)))
-                                      consumers)]
-                  (r/ok {:run rid :stack stack-id :instances instances :consumers cs
-                         :networks (mapv :network nets)}))]
-        (if (r/ok? res)
-          (do (record! ctx rid #(assoc % :status :up)) res)
-          (assoc res :run rid :hint (str "the run is recorded as partial; stack-down run=" rid " releases it")))))))
+      (settle-run! ctx engine rid
+                   (start-run! ctx engine {:rid rid :stack-id stack-id :sp sp :ws ws
+                                           :wait? wait? :budget budget})))))
 
 ;; ---------------------------------------------------------------------------
 ;; down
@@ -513,45 +708,98 @@
    file says which process took the run down."
   (str "hive-compose pid " (.pid (java.lang.ProcessHandle/current))))
 
+(defn- consumer-volumes!
+  "{:kept-volumes [..] :volumes-hint s} or {:removed-volumes [..]} of the
+   named volumes the run's own consumer compose projects (`e`'s :consumers,
+   run-scoped: `<consumer>-<run>`) own, after their containers are gone.
+   With `volumes?` they are removed; never a provider's, shared or private.
+   {} when there are none or the engine cannot list them (friction
+   20261123124502-22584ea8)."
+  [engine e volumes?]
+  (if-not (satisfies? port/IProjectVolumes engine)
+    {}
+    (let [vols (vec (sort (mapcat (fn [[_ {:keys [compose-project]}]]
+                                    (let [x (port/-project-volumes engine compose-project)]
+                                      (if (r/ok? x) (:ok x) [])))
+                                  (:consumers e))))]
+      (cond
+        (empty? vols) {}
+        volumes? (let [x (port/-remove-volumes! engine vols)]
+                   (if (r/ok? x)
+                     {:removed-volumes vols}
+                     {:kept-volumes vols :volumes-error (select-keys x [:error :stderr :message])}))
+        :else {:kept-volumes vols
+               :volumes-hint "the run's consumer volumes were kept; stack-down volumes=true removes them (never a provider's)"}))))
+
 (defn- down-run!
   "Result<report>: run `rid` taken down: its release planned against the
    state, the IO done and the entry dropped. Called under the stack lock
-   (stack-down!), so no up records itself between the plan and the IO."
-  [ctx engine rid]
-  (let [e (get (stacks ctx) rid)
-        sp (:plan e)
-        steps (mapv #(run/sparing-preexisting % (run/preexisting-of (:preexisting @(:state ctx)) %))
-                    (stack/stack-releases (live-plans ctx) rid (:active @(:state ctx))))
-        consumers (mapv #(down-consumer! ctx engine %) (sort-by key (:consumers e)))
-        nets (mapv #(port/-network-rm! engine %) (:networks e))
-        released (mapv #(release-instance! ctx engine sp %) steps)
-        errors (vec (filter r/err? (concat consumers nets released)))]
-    (if (empty? errors)
-      ;; the entry leaves with its tombstone in ONE swap: the state merge
-      ;; drops a run only for a tombstone, never for its absence
-      (do (swap! (:state ctx) #(-> %
-                                   (update :stacks dissoc rid)
-                                   (update :stack-tombstones sync/bury rid {:by tombstone-writer :reason :stack-down}
-                                           (now ctx) sync/default-tombstone-ttl-ms)))
-          (persist! ctx)
-          (r/ok {:run rid :stack (:stack/id e)
-                 :consumers (mapv :ok consumers)
-                 :released (vec (for [s steps :when (seq (:services s))]
-                                  (select-keys s [:instance :project :services])))
-                 :kept (vec (for [s steps :when (:kept s)] (select-keys s [:instance :project :kept])))
-                 :networks-removed (vec (for [n nets :when (get-in n [:ok :removed?])] (get-in n [:ok :network])))}))
-      (r/err :compose/stack-down-incomplete {:run rid :errors errors
-                                             :hint "the run stays recorded; stack-down again once fixed"}))))
+   (stack-down!), so no up records itself between the plan and the IO.
+   `volumes?` also removes the named volumes of the run's own consumer
+   projects; else the report names them under :kept-volumes."
+  ([ctx engine rid] (down-run! ctx engine rid false))
+  ([ctx engine rid volumes?]
+   (let [e (get (stacks ctx) rid)
+         sp (:plan e)
+         steps (mapv #(run/sparing-preexisting % (run/preexisting-of (:preexisting @(:state ctx)) %))
+                     (stack/stack-releases (live-plans ctx) rid (:active @(:state ctx))))
+         consumers (mapv #(down-consumer! ctx engine %) (sort-by key (:consumers e)))
+         nets (mapv #(port/-network-rm! engine %) (:networks e))
+         released (mapv #(release-instance! ctx engine sp %) steps)
+         errors (vec (filter r/err? (concat consumers nets released)))]
+     (if (empty? errors)
+       ;; the entry leaves with its tombstone in ONE swap: the state merge
+       ;; drops a run only for a tombstone, never for its absence
+       (let [vols (consumer-volumes! engine e volumes?)]
+         (swap! (:state ctx) #(-> %
+                                  (update :stacks dissoc rid)
+                                  (update :stack-tombstones sync/bury rid {:by tombstone-writer :reason :stack-down}
+                                          (now ctx) sync/default-tombstone-ttl-ms)))
+         (persist! ctx)
+         (r/ok (merge {:run rid :stack (:stack/id e)
+                       :consumers (mapv :ok consumers)
+                       :released (vec (for [s steps :when (seq (:services s))]
+                                        (select-keys s [:instance :project :services])))
+                       :kept (vec (for [s steps :when (:kept s)] (select-keys s [:instance :project :kept])))
+                       :networks-removed (vec (for [n nets :when (get-in n [:ok :removed?])] (get-in n [:ok :network])))}
+                      vols)))
+       (r/err :compose/stack-down-incomplete {:run rid :errors errors
+                                              :hint "the run stays recorded; stack-down again once fixed"})))))
+
+(defn- request-cancel!
+  "Mark the runs of `rids` that are still :starting as cancel-requested, in
+   one swap, without the stack lock (the stack-up holding it reads the mark
+   before each step). Answers the runs marked."
+  [ctx rids]
+  (let [[old _] (swap-vals! (:state ctx)
+                            (fn [st] (reduce (fn [st rid]
+                                               (if (= :starting (get-in st [:stacks rid :status]))
+                                                 (assoc-in st [:stacks rid :cancel-requested?] true)
+                                                 st))
+                                             st rids)))
+        marked (vec (filter #(= :starting (get-in old [:stacks % :status])) rids))]
+    (when (seq marked) (persist! ctx))
+    marked))
 
 (defn stack-down!
   "Result<{:runs [report]}>: take down `opts` {:run id} or every run of
-   {:stack id}. Volumes are never removed. Holds the stack lock throughout."
+   {:stack id}. Volumes are never removed. A run still STARTING is not
+   waited for (friction 20261123131731-0efefcbd): it is marked cancelled and
+   the answer names it under :cancelling at once; its stack-up stops before
+   its next step and takes down what it started. The others are taken down
+   under the stack lock."
   [ctx opts]
-  (serialized ctx
-    (r/let-ok [engine (stack-engine ctx)
-               rids (runs-of ctx opts)
-               reports (all-ok #(down-run! ctx engine %) rids)]
-      (r/ok {:runs reports}))))
+  (r/let-ok [rids (runs-of ctx opts)]
+    (let [cancelling (request-cancel! ctx rids)
+          rest-rids (vec (remove (set cancelling) rids))]
+      (if (empty? rest-rids)
+        (r/ok {:runs [] :cancelling cancelling
+               :note "the run is still starting: its stack-up stops before its next step and takes down what it started; stack-status shows it until then"})
+        (serialized ctx
+          (r/let-ok [engine (stack-engine ctx)
+                     reports (all-ok #(down-run! ctx engine % (boolean (:volumes? opts))) rest-rids)]
+            (r/ok (cond-> {:runs reports}
+                    (seq cancelling) (assoc :cancelling cancelling)))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; reads
@@ -582,7 +830,10 @@
                                              (for [[c {:keys [compose-project]}] (:consumers e)]
                                                [c {:compose-project compose-project :services (health compose-project)}]))}
                      (seq (:claims e)) (assoc :claims (sw/claims-view (:claims e) t (:claim-ttl-ms (ttls (:settings ctx)))))
-                     (:orphaned-at e) (assoc :orphaned? true))))]
+                     (:orphaned-at e) (assoc :orphaned? true)
+                     ;; a starting run names the step it is in, and whether a down cancelled it
+                     (:step e) (assoc :step (:step e))
+                     (:cancel-requested? e) (assoc :cancelling? true))))]
       (r/ok {:stacks (vec rows)}))))
 
 (defn plan
@@ -604,7 +855,8 @@
           budget (resources/with-closure budget0 (:settings ctx) sp facts)
           d (stack/plan-diff sp (apply concat running))
           ;; the same basis stack-up! admits on: held by a live run or running
-          verdict (admit ctx stack-id budget (running-instances ctx sp footprints))
+          verdict (preflight ctx {:stack stack-id :budget budget :plan sp
+                                  :running (running-instances ctx sp footprints)})
           admission (if (r/ok? verdict) :ok (dissoc verdict :ok))
           warns (resources/xmx-warnings budget facts)]
       (r/ok {:diff d

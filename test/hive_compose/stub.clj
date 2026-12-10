@@ -413,6 +413,51 @@
   [e project m]
   (swap! (:world e) assoc-in [:holds project] m))
 
+(extend-type StubEngine
+  port/IHostPorts
+  ;; {service [Binding]} set with `host-bindings!`; {port {:holder :kind}}
+  ;; set with `listening!`.
+  (-host-bindings [{:keys [world]} p services]
+    (or (fault world :host-bindings)
+        (r/ok (select-keys (get-in @world [:bindings (profile/project p)] {}) services))))
+  (-listeners [{:keys [world]} ports]
+    (or (fault world :listeners)
+        (r/ok (select-keys (:listening @world {}) ports)))))
+
+(defn host-bindings!
+  "Make the services of `project` publish host port bindings `m`
+   ({service [{:port :host-ip :target :override}]})."
+  [e project m]
+  (swap! (:world e) assoc-in [:bindings project] m))
+
+(defn listening!
+  "Make host ports `m` ({port {:holder :kind}}) held by something now."
+  [e m]
+  (swap! (:world e) assoc :listening m))
+
+(extend-type StubEngine
+  port/IProjectVolumes
+  ;; {compose-project #{volume}} set with `volumes!`
+  (-project-volumes [{:keys [world]} cp]
+    (or (fault world :project-volumes)
+        (r/ok (vec (sort (get-in @world [:volumes cp] #{}))))))
+  (-remove-volumes! [{:keys [world]} names]
+    (record! world [:remove-volumes (vec names)])
+    (or (fault world :remove-volumes)
+        (do (swap! world update :volumes
+                   (fn [m] (into {} (for [[k vs] m] [k (reduce disj vs names)]))))
+            (r/ok {:removed (vec names)})))))
+
+(defn volumes!
+  "Make compose projects own named volumes `m` ({compose-project #{name}})."
+  [e m]
+  (swap! (:world e) update :volumes merge m))
+
+(defn volumes
+  "#{name} the stub world's compose project `cp` owns."
+  [e cp]
+  (get-in @(:world e) [:volumes cp] #{}))
+
 ;; ---------------------------------------------------------------------------
 ;; IDataExec: `docker exec` into a running container of the world. Every call
 ;; is recorded as [:exec project service argv env]; `exec-fails!` makes an

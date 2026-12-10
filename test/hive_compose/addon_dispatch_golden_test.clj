@@ -53,7 +53,7 @@
             :compose/suites [{:suite/id "smoke" :suite/command "make e2e" :suite/projects ["shop"]}]
             :compose/profiles-file (str dir "/absent.edn")
             :compose/state-file (str dir "/state.edn")
-            :compose/runs-dir dir
+            :compose/state-dir dir
             :compose/config-source (constantly {})
             :compose/engine engine
             :compose/runner (stub-runner/runner {"/w/shop/api" {"deps.edn" {:aliases {:nrepl {:main-opts ["-m" "nrepl.cmdline" "--port" "7999"]}}}}})
