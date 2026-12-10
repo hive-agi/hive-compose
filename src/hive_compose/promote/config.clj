@@ -239,6 +239,18 @@
   [cfg home]
   (expand-home home (or (:compose/profiles-file cfg) default-profiles-file)))
 
+(defn state-dir
+  "The state root of `cfg` (runs land under <state-dir>/runs/<run>/..), or nil
+   for the default: `:compose/state-dir`, else the legacy `:compose/runs-dir`
+   (friction 20261128023022-1403224c: that key always meant the state root, and
+   a value naming the runs dir itself, ending in /runs, double-nested to
+   runs/runs/; such a value is read as its parent). Pure."
+  [cfg]
+  (or (:compose/state-dir cfg)
+      (some-> (:compose/runs-dir cfg) str
+              (str/replace #"/+\z" "")
+              (as-> s (if (str/ends-with? s "/runs") (subs s 0 (- (count s) 5)) s)))))
+
 (defn history-file
   "Path of the flake history file: `:compose/history-file` expanded against
    `home`, else `flake-history.ednl` beside the state file `state-file`."

@@ -55,6 +55,26 @@
       (is (.isShutdown ^java.util.concurrent.ExecutorService sched))
       (is (= :down (:status (addon/health a)))))))
 
+(deftest the-state-root-has-one-key-and-runs-never-double-nest
+  ;; friction 20261128023022-1403224c: :compose/runs-dir "/x/runs" put cells
+  ;; under /x/runs/runs/<run>/...
+  (let [state-dir-of (fn [extra]
+                       (let [dir (temp-dir)
+                             a (sut/make-addon (merge (config dir (stub/engine {})) {:compose/swarm? false} extra))]
+                         (addon/initialize! a {})
+                         (try (:state-dir (:ctx @(:state a)))
+                              (finally (addon/shutdown! a)))))]
+    (is (= "/tmp/lo01" (state-dir-of {:compose/state-dir "/tmp/lo01"})))
+    (is (= "/tmp/lo01" (state-dir-of {:compose/runs-dir "/tmp/lo01/runs"}))
+        "the legacy key naming the runs dir itself is read as its parent")
+    (is (= "/tmp/lo01" (state-dir-of {:compose/runs-dir "/tmp/lo01/runs/"})))
+    (is (= "/tmp/lo01" (state-dir-of {:compose/runs-dir "/tmp/lo01"})) "the legacy key as the state root")
+    (is (= "/tmp/a" (state-dir-of {:compose/state-dir "/tmp/a" :compose/runs-dir "/tmp/b"}))
+        ":compose/state-dir wins")
+    (is (= "/tmp/lo01/runs/x/payment/fun-payment/reports"
+           (str (hive-compose.boundary.runs/runs-dir (state-dir-of {:compose/runs-dir "/tmp/lo01/runs"}))
+                "/x/payment/fun-payment/reports")))))
+
 (deftest adopt-dry-run-through-the-tool-changes-no-state
   ;; friction 20261129003439-7de7b951
   (let [dir (temp-dir)

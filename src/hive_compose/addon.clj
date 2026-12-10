@@ -192,7 +192,8 @@
      ;; hc-10 why: the trace store the otel provider runs (Tempo on its host port)
      :trace-query (or (:compose/trace-query cfg)
                       (tempo/make-query {:base-url (or (:compose/tempo-url cfg) default-tempo-url)}))
-     :state-dir (:compose/runs-dir cfg)
+     ;; the state root: :compose/state-dir (legacy :compose/runs-dir, a trailing /runs stripped)
+     :state-dir (config/state-dir cfg)
      :note! (:compose/why-note! cfg)}))
 
 ;; ---------------------------------------------------------------------------
