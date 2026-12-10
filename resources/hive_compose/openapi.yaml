@@ -4203,6 +4203,7 @@ components:
       - compose/host-config-missing
       - compose/host-config-unreadable
       - compose/host-port-taken
+      - compose/host-pressure
       - compose/history-unwritable
       - compose/holders-disagree
       - compose/inconsistent-resolution
@@ -4281,6 +4282,7 @@ components:
       - compose/secret-unresolved
       - compose/shared-reset-without-tenancy
       - compose/stack-down-incomplete
+      - compose/stack-up-cancelled
       - compose/stacks-unsupported
       - compose/state-unreadable
       - compose/state-unwritable

@@ -377,7 +377,7 @@
     :verb/help "run a stack (:compose/stacks): resolve capabilities, start shared and private instances in order, each waited and health-gated, join them to each consumer's view network hive-<run>-<consumer>, then start the consumers with their wiring env. stack; run (default <stack><6 hex>); wait (default true)"
     :verb/run (with-ctx stacks/stack-up! stack-opts)}
    {:verb/name "stack-down"
-    :verb/help "take a stack run down: consumers, view networks, then the instances no other live run or section keeps (never volumes, never what ran before the run). run, or stack for every run of it"
+    :verb/help "take a stack run down: consumers, view networks, then the instances no other live run or section keeps (never volumes, never what ran before the run); a run still starting is cancelled at once (cancelling names it) and its stack-up takes down what it started. run, or stack for every run of it"
     :verb/run (with-ctx stacks/stack-down! #(dissoc (stack-opts %) :wait?))}
    {:verb/name "stack-status"
     :verb/help "stack runs with their instances' and consumers' containers now. stack; run"

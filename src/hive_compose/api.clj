@@ -163,6 +163,8 @@
    :compose/host-config-missing 503
    :compose/host-config-unreadable 503
    :compose/host-port-taken 409
+   :compose/host-pressure 503
+   :compose/stack-up-cancelled 409
    :compose/no-history 503
    :compose/no-compose-file 503
    :compose/program-needs-command 503

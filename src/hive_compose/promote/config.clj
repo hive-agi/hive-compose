@@ -287,7 +287,9 @@
             (contains? cfg :compose/default-resources)
             (assoc :compose/default-resources (normalize-resources (:compose/default-resources cfg)))
             (contains? cfg :compose/budget) (assoc :compose/budget (:compose/budget cfg))
-            (contains? cfg :compose/host-reserve) (assoc :compose/host-reserve (:compose/host-reserve cfg)))]
+            (contains? cfg :compose/host-reserve) (assoc :compose/host-reserve (:compose/host-reserve cfg))
+                   (contains? cfg :compose/min-swap-free) (assoc :compose/min-swap-free (:compose/min-swap-free cfg))
+                   (contains? cfg :compose/max-load-per-cpu) (assoc :compose/max-load-per-cpu (:compose/max-load-per-cpu cfg)))]
     (if-let [problems (schema/explain schema/Settings s)]
       (r/err :compose/invalid-config {:problems problems})
       (r/ok s))))

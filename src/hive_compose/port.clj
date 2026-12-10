@@ -63,6 +63,12 @@
   (-listeners [e ports]
     "Result<{port {:holder s :kind :container|:process}}>: of `ports`, those something listens on now, and who: the container publishing it, else a host process."))
 
+(defprotocol IHostPressure
+  "Optional host capability beside IHostMemory: swap and load, so admission
+   reads the host as it is now (friction 20261123131731-0efefcbd)."
+  (-pressure [h]
+    "Result<{:swap-free bytes :swap-total bytes :load1 n :cpus n}>, any key absent when unknown. Never a throw."))
+
 (defprotocol IContainerAddresses
   "Optional engine capability: the addresses the running containers of a
    project hold on their networks, so the connections they open to the

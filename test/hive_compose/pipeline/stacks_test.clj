@@ -138,6 +138,62 @@
       (swap! (:world (e c)) assoc-in [:running "pg"] #{"db"})
       (is (= :ok (get-in (stacks/plan c {:stack "shop"}) [:ok :admission]))))))
 
+(defrecord PressureHost [avail swap-free swap-total load1 cpus]
+  port/IHostMemory
+  (-mem-available [_] (r/ok avail))
+  port/IHostPressure
+  (-pressure [_] (r/ok {:swap-free swap-free :swap-total swap-total :load1 load1 :cpus cpus})))
+
+(deftest admission-counts-consumers-and-host-pressure
+  ;; friction 20261123131731-0efefcbd (1): only instances were budgeted
+  (let [gb (* 1024 1024 1024)
+        base (ctx)
+        c (-> base
+              (assoc-in [:settings :compose/host-reserve] "2g")
+              (assoc-in [:settings :compose/projects "shop" :project/resources] {:mem "6g"})
+              (assoc :host-memory (->PressureHost (* 7 gb) (* 8 gb) (* 8 gb) 2.0 8)))]
+    (testing "a consumer's declared footprint is in the host demand"
+      (let [adm (get-in (stacks/plan c {:stack "shop"}) [:ok :admission])]
+        (is (= :compose/over-budget (:error adm)) (pr-str adm))
+        (is (= {"shop" (* 6 gb)} (:consumers adm)))))
+    (testing "with room for it, admitted"
+      (is (= :ok (get-in (stacks/plan (assoc c :host-memory (->PressureHost (* 20 gb) (* 8 gb) (* 8 gb) 2.0 8))
+                                      {:stack "shop"})
+                         [:ok :admission]))))
+    (testing "swap nearly full or load over the bound refuses, naming the reading"
+      (let [tight (-> c
+                      (assoc :host-memory (->PressureHost (* 20 gb) (quot gb 4) (* 8 gb) 41.0 22))
+                      (assoc-in [:settings :compose/min-swap-free] "1g")
+                      (assoc-in [:settings :compose/max-load-per-cpu] 1.5))
+            adm (get-in (stacks/plan tight {:stack "shop"}) [:ok :admission])]
+        (is (= :compose/host-pressure (:error adm)))
+        (is (= #{:swap :load} (set (map :basis (:pressure adm)))))
+        (is (= :compose/host-pressure (:error (stacks/stack-up! tight {:stack "shop"}))))
+        (is (empty? (:stacks @(:state tight))) "nothing recorded")))))
+
+(deftest a-starting-stack-says-so-and-a-down-cancels-it
+  ;; friction 20261123131731-0efefcbd (2)(3)
+  (let [c (ctx)
+        in-pg (promise)
+        go-on (promise)]
+    (stub/on-call! (e c) (fn [[m p]] (when (and (= :up-project m) (= "pg" p))
+                                       (deliver in-pg true) @go-on)))
+    (let [up (future (stacks/stack-up! c {:stack "shop" :run "shoprun9"}))]
+      (is (deref in-pg 5000 false))
+      (let [row (first (:stacks (:ok (stacks/stack-status c {:run "shoprun9"}))))]
+        (is (= :starting (:status row)) "still starting, not partial")
+        (is (re-find #"pg/postgres" (str (:step row))) "the step it is in"))
+      (let [t0 (System/nanoTime)
+            down (stacks/stack-down! c {:run "shoprun9"})]
+        (is (< (- (System/nanoTime) t0) 2e9) "answers at once, without waiting for the up")
+        (is (= ["shoprun9"] (:cancelling (:ok down))) (pr-str down)))
+      (stub/on-call! (e c) nil)
+      (deliver go-on true)
+      (let [res (deref up 10000 :timeout)]
+        (is (= :compose/stack-up-cancelled (:error res)) (pr-str res))
+        (is (not-any? #(= "shop-shoprun9" (second %)) (ups c)) "the consumer never started")
+        (is (empty? (:stacks @(:state c))) "what it started was taken down")))))
+
 (deftest a-down-buries-the-run
   ;; card 20261123154055-78bb6d45: the merge removes a run only for its tombstone
   (let [c (ctx)
