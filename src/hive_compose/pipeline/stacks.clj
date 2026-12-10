@@ -489,8 +489,12 @@
                ;; as its instance (shared or private), never again as the consumer
                services (r/ok (run/without-provided all (map #(get-in sp [:stack/instances %])
                                                             (:consumer/provider-of cp))))
-               _ (port/-up-project! engine (run/consumer-spec settings (:stack/run sp) (:stack/id sp) c services w
-                                                              (injected-vars settings c w) wait?))]
+               ;; each compose service is its own OTel service, the consumer a
+               ;; resource attribute (friction 20261123121827-2fe9f59b)
+               _ (port/-up-project! engine (run/with-overrides
+                                            (run/consumer-spec settings (:stack/run sp) (:stack/id sp) c services w
+                                                               (injected-vars settings c w) wait?)
+                                            (run/otel-service-overrides c services (:wiring/env w))))]
       (r/ok {:consumer c :network (:wiring/network w)
              :compose-project (run/consumer-compose-project settings c (:stack/run sp))
              :services services}))))
@@ -549,6 +553,8 @@
     (r/err :compose/stack-up-cancelled {:run rid :before label})
     (do (record! ctx rid #(assoc % :step label))
         (f))))
+
+(declare down-run!)
 
 (defn stack-up!
   "Result<{:run :stack :instances [..] :consumers [..] :networks [..]}>: run
