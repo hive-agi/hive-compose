@@ -25,7 +25,8 @@
      "test cases ranked by intermittent failure across recorded suite runs, each :flaky, :regression (failing since a named run and sha), :fixed or :stable. suite; project; limit (default 20)",
      "claim"
      "an agent declares it works on a section; on an active or fully running section it only renews or takes it (never starts or recreates a container), else it brings it up through the same guards as up (refused, naming the holder section and its agents, when that would recreate a service another live section holds); the answer names the shared nREPL per module to drive. target (an active section id, a preset id, or services) | profile | target=stack:<run>; agent (default agent_id); note; ttl_minutes (a wave claim, held whether or not the owner stays in the swarm; needs note). Renew before claim TTL",
-     "adopt" "take charge of running containers no section owns",
+     "adopt"
+     "take charge of running containers no section owns (a preset taken down on purpose stays down while what it shared runs for others). dry_run answers would-adopt (each section with its services) and changes no state",
      "switch"
      "make a section current, stopping what only the previous one needed. same params as up",
      "status"

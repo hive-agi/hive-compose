@@ -351,8 +351,12 @@
     :verb/help "run the idle reaper now (usage pass, then reap)"
     :verb/run (fn [{:keys [tick!]} _] (r/ok (tick!)))}
    {:verb/name "adopt"
-    :verb/help "take charge of running containers no section owns"
-    :verb/run (fn [{:keys [ctx]} _] (r/ok {:adopted (ops/adopt! ctx)}))}
+    :verb/help "take charge of running containers no section owns (a preset taken down on purpose stays down while what it shared runs for others). dry_run answers would-adopt (each section with its services) and changes no state"
+    :verb/run (fn [{:keys [ctx]} params]
+                (if (flag params "dry_run")
+                  (r/ok {:dry-run true :adopted []
+                         :would-adopt (ops/adopt-plan-view (ops/adopt-plan ctx))})
+                  (r/ok {:adopted (ops/adopt! ctx)})))}
    {:verb/name "projects"
     :verb/help "every compose project on the host"
     :verb/run (fn [{:keys [ctx]} _]

@@ -163,6 +163,17 @@
       (swap! (:world (:engine c)) assoc-in [:running "shop"] #{"api" "postgres"})
       (is (some #{"api"} (ops/adopt! c))))))
 
+(deftest adopt-dry-run-answers-the-plan-and-writes-nothing
+  ;; friction 20261129003439-7de7b951: adopt dry_run=true created the section
+  (let [c (ctx {"blog" #{"ghost"}})
+        plan (ops/adopt! c {:dry-run? true})]
+    (is (= ["blog"] (mapv :profile/id plan)) "what a real adopt would take")
+    (is (= ["ghost" "mysql"] (:services (first plan))))
+    (is (= {} (:active @(:state c))) "nothing tracked")
+    (is (nil? @(:saved c)) "nothing persisted")
+    (is (not-any? #(#{:up :stop :down :restart :recreate} (first %)) (stub/calls (:engine c))))
+    (is (= ["blog"] (ops/adopt! c)) "the real adopt takes what the plan named")))
+
 (deftest status-reports-the-countdown
   (let [c (ctx)]
     (ops/up! c "web")

@@ -338,7 +338,7 @@
                               "suites" {:type "string" :description "[test] suite ids under :compose/suites, X,Y (default all)"}
                               "projects" {:type "string" :description "[test] projects under test, A,B (default every project a selected suite applies to)"}
                               "keep_up" {:type "boolean" :description "[test] keep the stack up even when every cell passed (a failed matrix always stays up)"}
-                              "dry_run" {:type "boolean" :description "[test] answer the matrix, the stack plan and every runner spec; start nothing"}
+                              "dry_run" {:type "boolean" :description "[test|adopt] test: answer the matrix, the stack plan and every runner spec; start nothing. adopt: answer what would be adopted; change no state"}
                               "variants" {:type "string" :description "[test] only these env variants of the suites that declare :suite/variants, a,b (default every variant); each selected suite with variants must declare every named one, else refused; a suite without variants runs once. The variant env reaches the suite RUNNER only, never the stack's consumers (no restart or re-env per variant)"}
                               "skip_fails" {:type "boolean" :description "[test] a skipped case fails its cell (the case stays skipped in the report); default each suite's :suite/skip-fails?, else false"}
                               "all" {:type "boolean" :description "[test] run the whole matrix (every suite against every project its suites apply to) when neither suites nor projects is given; without it such a call is refused, naming what it would run (dry_run plans it anyway)"}

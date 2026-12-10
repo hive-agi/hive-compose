@@ -900,7 +900,9 @@ paths:
     post:
       operationId: adopt
       summary: take charge of running containers no section owns
-      description: take charge of running containers no section owns
+      description: take charge of running containers no section owns (a preset taken down on purpose stays down
+        while what it shared runs for others). dry_run answers would-adopt (each section with its services) and
+        changes no state
       tags:
       - sections
       x-hive-call-op: adopt
@@ -4008,7 +4010,8 @@ components:
           description: '[build] pull newer base images first (--pull)'
         dry_run:
           type: boolean
-          description: '[test] answer the matrix, the stack plan and every runner spec; start nothing'
+          description: '[test|adopt] test: answer the matrix, the stack plan and every runner spec; start nothing.
+            adopt: answer what would be adopted; change no state'
         env:
           description: '[up|switch|restart|build] extra environment for compose interpolation, e.g. {"HOST_GATEWAY_IP":
             "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created (or,
@@ -5672,6 +5675,30 @@ components:
           type: array
           items:
             type: string
+        dry-run:
+          type: boolean
+          description: dry_run=true answered the plan; no state changed
+        would-adopt:
+          type: array
+          description: dry_run only (ops/adopt-plan-view)
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              project:
+                type: string
+              services:
+                type: array
+                items:
+                  type: string
+              needs:
+                type: array
+                items:
+                  type: string
+              inputs:
+                type: string
+            x-source: hand
       required:
       - adopted
       x-source: hand
@@ -6116,9 +6143,14 @@ components:
       x-source: generated
     Req_adopt:
       type: object
-      additionalProperties: true
-      description: takes no params
+      properties:
+        dry_run:
+          type: boolean
+          description: '[test|adopt] test: answer the matrix, the stack plan and every runner spec; start nothing.
+            adopt: answer what would be adopted; change no state'
+      additionalProperties: false
       x-source: generated
+      x-params-from: hive-compose.addon/command-params (the API refuses any other key)
     Req_projects:
       type: object
       additionalProperties: true
@@ -6249,7 +6281,8 @@ components:
             plans it anyway)'
         dry_run:
           type: boolean
-          description: '[test] answer the matrix, the stack plan and every runner spec; start nothing'
+          description: '[test|adopt] test: answer the matrix, the stack plan and every runner spec; start nothing.
+            adopt: answer what would be adopted; change no state'
         keep_up:
           type: boolean
           description: '[test] keep the stack up even when every cell passed (a failed matrix always stays up)'

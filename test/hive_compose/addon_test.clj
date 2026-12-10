@@ -55,6 +55,25 @@
       (is (.isShutdown ^java.util.concurrent.ExecutorService sched))
       (is (= :down (:status (addon/health a)))))))
 
+(deftest adopt-dry-run-through-the-tool-changes-no-state
+  ;; friction 20261129003439-7de7b951
+  (let [dir (temp-dir)
+        engine (stub/engine {"blog" ["ghost" "mysql"]})
+        a (sut/make-addon (assoc (config dir engine) :compose/swarm? false :compose/adopt? false))]
+    (addon/initialize! a {})
+    (try
+      (stub/run-outside! engine "blog" #{"ghost"})
+      (let [{:keys [error? body]} (call a {"command" "adopt" "dry_run" true})]
+        (is (not error?) (pr-str body))
+        (is (true? (:dry-run body)))
+        (is (= [] (:adopted body)) "nothing was adopted")
+        (is (= ["blog"] (mapv :id (:would-adopt body))))
+        (is (= ["ghost" "mysql"] (:services (first (:would-adopt body))))))
+      (is (= [] (get-in (call a {"command" "who"}) [:body :sections])) "no section was created")
+      (is (not (.exists (io/file dir "state.edn"))) "the state file was not written")
+      (is (= ["blog"] (:adopted (:body (call a {"command" "adopt"})))) "a real adopt still adopts")
+      (finally (addon/shutdown! a)))))
+
 (deftest claim-through-the-tool-renews-by-preset-id-and-takes-a-wave-ttl
   (let [dir (temp-dir)
         engine (stub/engine {"api" ["api" "db"]})
