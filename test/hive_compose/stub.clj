@@ -435,6 +435,29 @@
   [e m]
   (swap! (:world e) assoc :listening m))
 
+(extend-type StubEngine
+  port/IProjectVolumes
+  ;; {compose-project #{volume}} set with `volumes!`
+  (-project-volumes [{:keys [world]} cp]
+    (or (fault world :project-volumes)
+        (r/ok (vec (sort (get-in @world [:volumes cp] #{}))))))
+  (-remove-volumes! [{:keys [world]} names]
+    (record! world [:remove-volumes (vec names)])
+    (or (fault world :remove-volumes)
+        (do (swap! world update :volumes
+                   (fn [m] (into {} (for [[k vs] m] [k (reduce disj vs names)]))))
+            (r/ok {:removed (vec names)})))))
+
+(defn volumes!
+  "Make compose projects own named volumes `m` ({compose-project #{name}})."
+  [e m]
+  (swap! (:world e) update :volumes merge m))
+
+(defn volumes
+  "#{name} the stub world's compose project `cp` owns."
+  [e cp]
+  (get-in @(:world e) [:volumes cp] #{}))
+
 ;; ---------------------------------------------------------------------------
 ;; IDataExec: `docker exec` into a running container of the world. Every call
 ;; is recorded as [:exec project service argv env]; `exec-fails!` makes an

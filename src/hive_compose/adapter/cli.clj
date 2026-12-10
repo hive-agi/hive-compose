@@ -599,6 +599,16 @@
         (r/map-ok (run exec p argv timeout-ms resolved #(env/scrub declared resolved %))
                   (fn [out] {:out (clip out)}))))))
 
+(defn project-volumes-argv
+  "The named volumes compose project `cp` owns, by compose's own label."
+  [cp]
+  ["docker" "volume" "ls" "-q" "--filter" (str "label=com.docker.compose.project=" cp)])
+
+(defn volume-rm-argv
+  "Remove named volumes `names` (stack-down volumes=true, run consumers only)."
+  [names]
+  (into ["docker" "volume" "rm"] names))
+
 (defrecord CliEngine [exec resolver timeout-ms up-timeout-ms]
   port/IComposeEngine
   (-version [_]
@@ -692,6 +702,15 @@
         (r/ok {})
         (r/map-ok (run exec nil (stats-argv (keys names)) timeout-ms)
                   #(service-cpu names %))))))
+
+(extend-type CliEngine
+  port/IProjectVolumes
+  (-project-volumes [{:keys [exec timeout-ms]} cp]
+    (r/map-ok (run exec nil (project-volumes-argv cp) timeout-ms) (comp vec sort lines)))
+  (-remove-volumes! [{:keys [exec timeout-ms]} names]
+    (if (empty? names)
+      (r/ok {:removed []})
+      (r/map-ok (run exec nil (volume-rm-argv names) timeout-ms) (fn [_] {:removed (vec names)})))))
 
 (extend-type CliEngine
   port/IHostPorts

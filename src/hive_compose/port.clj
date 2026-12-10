@@ -69,6 +69,16 @@
   (-pressure [h]
     "Result<{:swap-free bytes :swap-total bytes :load1 n :cpus n}>, any key absent when unknown. Never a throw."))
 
+(defprotocol IProjectVolumes
+  "Optional engine capability: the named volumes a compose project owns,
+   and removing named volumes. Used only by stack-down for the run-scoped
+   consumer projects of a run (friction 20261123124502-22584ea8), never for
+   a shared provider."
+  (-project-volumes [e compose-project]
+    "Result<[name]>: the volumes labelled com.docker.compose.project=<compose-project>, sorted.")
+  (-remove-volumes! [e names]
+    "Result<{:removed [name]}>: remove volumes `names`."))
+
 (defprotocol IContainerAddresses
   "Optional engine capability: the addresses the running containers of a
    project hold on their networks, so the connections they open to the

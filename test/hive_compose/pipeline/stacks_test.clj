@@ -194,6 +194,24 @@
         (is (not-any? #(= "shop-shoprun9" (second %)) (ups c)) "the consumer never started")
         (is (empty? (:stacks @(:state c))) "what it started was taken down")))))
 
+(deftest stack-down-names-kept-volumes-and-removes-run-owned-ones-on-request
+  ;; friction 20261123124502-22584ea8: every run leaked its consumer volumes
+  (doseq [[opts removed?] [[{} false] [{:volumes? true} true]]]
+    (let [c (ctx)
+          run (get-in (stacks/stack-up! c {:stack "shop"}) [:ok :run])
+          cp (str "shop-" run)]
+      (stub/volumes! (e c) {cp #{(str cp "_pgdata") (str cp "_redis")}
+                            "pg" #{"pg_db-data"}})
+      (let [rep (first (:runs (:ok (stacks/stack-down! c (assoc opts :run run)))))]
+        (if removed?
+          (do (is (= [(str cp "_pgdata") (str cp "_redis")] (:removed-volumes rep)))
+              (is (nil? (:kept-volumes rep)))
+              (is (= #{} (stub/volumes (e c) cp))))
+          (do (is (= [(str cp "_pgdata") (str cp "_redis")] (:kept-volumes rep)))
+              (is (re-find #"volumes=true" (:volumes-hint rep)))
+              (is (= 2 (count (stub/volumes (e c) cp))))))
+        (is (= #{"pg_db-data"} (stub/volumes (e c) "pg")) "a shared provider's volume is never touched")))))
+
 (deftest a-down-buries-the-run
   ;; card 20261123154055-78bb6d45: the merge removes a run only for its tombstone
   (let [c (ctx)

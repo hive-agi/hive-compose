@@ -372,6 +372,7 @@
                               "agent" {:type "string" :description "[claim|release] the agent claiming; defaults to the caller's agent_id"}
                               "note" {:type "string" :description "[claim] what the agent works on (required with ttl_minutes)"}
                               "ttl_minutes" {:type "integer" :description "[claim] make it a WAVE claim: live for this many minutes (at most :compose/claim-max-ttl-minutes, default 480) whether or not the owner (an agent or a coordinator, agent=coordinator:..) stays in the swarm; claim again to move its end, release to end it now"}
+                              "volumes" {:type "boolean" :description "[stack-down] also remove the named volumes of the run's own consumer compose projects (never a provider's); without it they are named under kept-volumes"}
                               "stop" {:type "boolean" :description "[release] stop the section now when no claim is left (what other sections need stays up)"}
                               "path" {:type "string" :description "[nrepl] a file or directory: answers the shared nREPL that drives it"}
                               "tail" {:type "integer" :description "[logs] lines per service (default 100)"}

@@ -6242,6 +6242,10 @@ components:
     Req_stack-down:
       type: object
       properties:
+        volumes:
+          type: boolean
+          description: '[stack-down] also remove the named volumes of the run''s own consumer compose projects
+            (never a provider''s); without it they are named under kept-volumes'
         run:
           type: string
           description: '[stack-up|stack-down|stack-status|plan|faults|why|test] the stack run id, ^[a-z0-9]{3,40}$

@@ -654,35 +654,63 @@
    file says which process took the run down."
   (str "hive-compose pid " (.pid (java.lang.ProcessHandle/current))))
 
+(defn- consumer-volumes!
+  "{:kept-volumes [..] :volumes-hint s} or {:removed-volumes [..]} of the
+   named volumes the run's own consumer compose projects (`e`'s :consumers,
+   run-scoped: `<consumer>-<run>`) own, after their containers are gone.
+   With `volumes?` they are removed; never a provider's, shared or private.
+   {} when there are none or the engine cannot list them (friction
+   20261123124502-22584ea8)."
+  [engine e volumes?]
+  (if-not (satisfies? port/IProjectVolumes engine)
+    {}
+    (let [vols (vec (sort (mapcat (fn [[_ {:keys [compose-project]}]]
+                                    (let [x (port/-project-volumes engine compose-project)]
+                                      (if (r/ok? x) (:ok x) [])))
+                                  (:consumers e))))]
+      (cond
+        (empty? vols) {}
+        volumes? (let [x (port/-remove-volumes! engine vols)]
+                   (if (r/ok? x)
+                     {:removed-volumes vols}
+                     {:kept-volumes vols :volumes-error (select-keys x [:error :stderr :message])}))
+        :else {:kept-volumes vols
+               :volumes-hint "the run's consumer volumes were kept; stack-down volumes=true removes them (never a provider's)"}))))
+
 (defn- down-run!
   "Result<report>: run `rid` taken down: its release planned against the
    state, the IO done and the entry dropped. Called under the stack lock
-   (stack-down!), so no up records itself between the plan and the IO."
-  [ctx engine rid]
-  (let [e (get (stacks ctx) rid)
-        sp (:plan e)
-        steps (mapv #(run/sparing-preexisting % (run/preexisting-of (:preexisting @(:state ctx)) %))
-                    (stack/stack-releases (live-plans ctx) rid (:active @(:state ctx))))
-        consumers (mapv #(down-consumer! ctx engine %) (sort-by key (:consumers e)))
-        nets (mapv #(port/-network-rm! engine %) (:networks e))
-        released (mapv #(release-instance! ctx engine sp %) steps)
-        errors (vec (filter r/err? (concat consumers nets released)))]
-    (if (empty? errors)
-      ;; the entry leaves with its tombstone in ONE swap: the state merge
-      ;; drops a run only for a tombstone, never for its absence
-      (do (swap! (:state ctx) #(-> %
-                                   (update :stacks dissoc rid)
-                                   (update :stack-tombstones sync/bury rid {:by tombstone-writer :reason :stack-down}
-                                           (now ctx) sync/default-tombstone-ttl-ms)))
-          (persist! ctx)
-          (r/ok {:run rid :stack (:stack/id e)
-                 :consumers (mapv :ok consumers)
-                 :released (vec (for [s steps :when (seq (:services s))]
-                                  (select-keys s [:instance :project :services])))
-                 :kept (vec (for [s steps :when (:kept s)] (select-keys s [:instance :project :kept])))
-                 :networks-removed (vec (for [n nets :when (get-in n [:ok :removed?])] (get-in n [:ok :network])))}))
-      (r/err :compose/stack-down-incomplete {:run rid :errors errors
-                                             :hint "the run stays recorded; stack-down again once fixed"}))))
+   (stack-down!), so no up records itself between the plan and the IO.
+   `volumes?` also removes the named volumes of the run's own consumer
+   projects; else the report names them under :kept-volumes."
+  ([ctx engine rid] (down-run! ctx engine rid false))
+  ([ctx engine rid volumes?]
+   (let [e (get (stacks ctx) rid)
+         sp (:plan e)
+         steps (mapv #(run/sparing-preexisting % (run/preexisting-of (:preexisting @(:state ctx)) %))
+                     (stack/stack-releases (live-plans ctx) rid (:active @(:state ctx))))
+         consumers (mapv #(down-consumer! ctx engine %) (sort-by key (:consumers e)))
+         nets (mapv #(port/-network-rm! engine %) (:networks e))
+         released (mapv #(release-instance! ctx engine sp %) steps)
+         errors (vec (filter r/err? (concat consumers nets released)))]
+     (if (empty? errors)
+       ;; the entry leaves with its tombstone in ONE swap: the state merge
+       ;; drops a run only for a tombstone, never for its absence
+       (let [vols (consumer-volumes! engine e volumes?)]
+         (swap! (:state ctx) #(-> %
+                                  (update :stacks dissoc rid)
+                                  (update :stack-tombstones sync/bury rid {:by tombstone-writer :reason :stack-down}
+                                          (now ctx) sync/default-tombstone-ttl-ms)))
+         (persist! ctx)
+         (r/ok (merge {:run rid :stack (:stack/id e)
+                       :consumers (mapv :ok consumers)
+                       :released (vec (for [s steps :when (seq (:services s))]
+                                        (select-keys s [:instance :project :services])))
+                       :kept (vec (for [s steps :when (:kept s)] (select-keys s [:instance :project :kept])))
+                       :networks-removed (vec (for [n nets :when (get-in n [:ok :removed?])] (get-in n [:ok :network])))}
+                      vols)))
+       (r/err :compose/stack-down-incomplete {:run rid :errors errors
+                                              :hint "the run stays recorded; stack-down again once fixed"})))))
 
 (defn- request-cancel!
   "Mark the runs of `rids` that are still :starting as cancel-requested, in
@@ -715,7 +743,7 @@
                :note "the run is still starting: its stack-up stops before its next step and takes down what it started; stack-status shows it until then"})
         (serialized ctx
           (r/let-ok [engine (stack-engine ctx)
-                     reports (all-ok #(down-run! ctx engine %) rest-rids)]
+                     reports (all-ok #(down-run! ctx engine % (boolean (:volumes? opts))) rest-rids)]
             (r/ok (cond-> {:runs reports}
                     (seq cancelling) (assoc :cancelling cancelling)))))))))
 
