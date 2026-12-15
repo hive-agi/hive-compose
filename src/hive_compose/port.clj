@@ -53,6 +53,32 @@
   (-published [e profile]
     "Result<{service #{port}}>: the host ports published by the running containers of the profile's project."))
 
+(defprotocol IHostPorts
+  "Optional engine capability: the host ports services WOULD publish and who
+   holds a host port now, so a stack is refused before its up fails on a port
+   another container or process already binds (friction
+   20261127233900-75c4a678)."
+  (-host-bindings [e profile services]
+    "Result<{service [{:port n :host-ip s? :target n? :override VAR?}]}>: the host ports `services` of the profile's project publish as configured now, with the variable whose value sets each port when the compose file interpolates one (${VAR:-default}).")
+  (-listeners [e ports]
+    "Result<{port {:holder s :kind :container|:process}}>: of `ports`, those something listens on now, and who: the container publishing it, else a host process."))
+
+(defprotocol IHostPressure
+  "Optional host capability beside IHostMemory: swap and load, so admission
+   reads the host as it is now (friction 20261123131731-0efefcbd)."
+  (-pressure [h]
+    "Result<{:swap-free bytes :swap-total bytes :load1 n :cpus n}>, any key absent when unknown. Never a throw."))
+
+(defprotocol IProjectVolumes
+  "Optional engine capability: the named volumes a compose project owns,
+   and removing named volumes. Used only by stack-down for the run-scoped
+   consumer projects of a run (friction 20261123124502-22584ea8), never for
+   a shared provider."
+  (-project-volumes [e compose-project]
+    "Result<[name]>: the volumes labelled com.docker.compose.project=<compose-project>, sorted.")
+  (-remove-volumes! [e names]
+    "Result<{:removed [name]}>: remove volumes `names`."))
+
 (defprotocol IContainerAddresses
   "Optional engine capability: the addresses the running containers of a
    project hold on their networks, so the connections they open to the

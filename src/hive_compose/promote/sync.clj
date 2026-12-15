@@ -105,13 +105,14 @@
   (if (>= (:at m 0) (:at t 0)) m t))
 
 (defn- merge-tombstones
-  "Tombstones merged by run like the other maps (a compaction by one side
-   sticks, the later one wins a run both wrote); a side without the key (an
-   older file) counts as unchanged."
-  [base mine theirs]
-  (let [b (:stack-tombstones base)
-        side #(if (contains? % :stack-tombstones) (:stack-tombstones %) b)]
-    (merge3 b (side mine) (side theirs) later-tomb)))
+  "Tombstones under `k` (default :stack-tombstones) merged by id like the
+   other maps (a compaction by one side sticks, the later one wins an id both
+   wrote); a side without the key (an older file) counts as unchanged."
+  ([base mine theirs] (merge-tombstones base mine theirs :stack-tombstones))
+  ([base mine theirs k]
+   (let [b (get base k)
+         side #(if (contains? % k) (get % k) b)]
+     (merge3 b (side mine) (side theirs) later-tomb))))
 
 (defn- merge-runs
   "Stack runs by run id. Absence never removes: a run either side or base
@@ -141,6 +142,9 @@
       (some :stacks [base mine theirs])
       (assoc :stacks (merge-runs base mine theirs tombs))
       tombs (assoc :stack-tombstones tombs)
+      ;; sections taken down on purpose (pipeline.ops/entomb), merged like runs' tombstones
+      (some :section-tombstones [base mine theirs])
+      (assoc :section-tombstones (merge-tombstones base mine theirs :section-tombstones))
       ;; preexistence marks by service: an addition from either side lands, a
       ;; reconciled removal (a run saw the service gone) sticks
       (some :preexisting [base mine theirs])

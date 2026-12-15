@@ -27,12 +27,34 @@
             [hive-compose.promote.swarm :as swarm]
             [hive-compose.promote.target :as target]
             [hive-dsl.result :as r]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [hive-compose.promote.sync :as sync]))
 
 ;; SPDX-License-Identifier: MIT
 
 (defn- persist! [{:keys [state save!]}]
-  (when save! (save! (select-keys @state [:active :current]))))
+  (when save! (save! (select-keys @state [:active :current :section-tombstones]))))
+
+(defn- entomb
+  "State `st` remembering that section `id` was taken down on purpose at `now`
+   (friction 20261122170129-1383e172): `removed` are the services that down
+   took away from `project`. `adopt!` never takes such a section back while
+   what it shared with others still runs; the tombstone ends when one of
+   `removed` runs again (somebody started it), when nothing of the section
+   runs any more, at an up of the section, or after a week. Pure."
+  [st id {:keys [project removed now]}]
+  (update st :section-tombstones
+          #(assoc (sync/compact-tombstones (or % {}) now sync/default-tombstone-ttl-ms)
+                  id {:at now :project project :removed (vec removed)})))
+
+(defn tombstone-ended?
+  "True when tombstone `tomb` of a section whose closure is `closure` no
+   longer applies, `running` being what runs now: a service the down removed
+   runs again, or no service of the closure runs at all. Pure."
+  [tomb closure running]
+  (let [running (set running)]
+    (boolean (or (some running (:removed tomb))
+                 (not-any? running closure)))))
 
 (defn- configured [ctx id]
   (get-in ctx [:settings :compose/profiles id]))
@@ -678,6 +700,8 @@
                          wider (assoc :needs (vec needs))
                          (seq held) (assoc :programs held)
                          (seq (:claims a)) (assoc :claims (:claims a)))))
+        ;; brought up on purpose: an earlier down's tombstone no longer applies
+        (swap! (:state ctx) update :section-tombstones dissoc id)
         (r/ok (cond-> {:profile id :project (profile/project p) :services services :out (:out out)}
                 wider (assoc :needs (vec needs))
                 (seq report) (assoc :programs report)))))))
@@ -723,7 +747,9 @@
 (defn down-profile!
   "Take `p` down with `action` (:down removes containers, :stop keeps them;
    volumes are never touched). Services and programs another active profile
-   needs stay up."
+   needs stay up. The section is tombstoned (`entomb`): it was taken down on
+   purpose, so `adopt!` does not take it back over the shared services that
+   stayed up for others."
   [ctx p action]
   (let [id (:profile/id p)
         active (:active @(:state ctx))]
@@ -735,7 +761,8 @@
       (let [step (plan/down-release active id (profile/project p) services action)
             res (execute! ctx p step)
             stopped (when (r/ok? res) (stop-programs! ctx id #{}))]
-        (when (r/ok? res) (swap! (:state ctx) forget id))
+        (when (r/ok? res)
+          (swap! (:state ctx) #(-> % (forget id) (entomb id {:project (profile/project p) :removed (:services step) :now ((:now ctx))}))))
         (persist! ctx)
         (r/map-ok res (fn [o] (cond-> (-> (step-report (assoc step :result res)) (assoc :out (:out o)))
                                 (seq stopped) (assoc :programs stopped))))))))
@@ -769,6 +796,32 @@
 
 (defn- touch-if-active! [ctx p]
   (when (active-entry ctx (:profile/id p)) (touch! ctx (:profile/id p))))
+
+(defn unowned-section?
+  "True when active section `id` answers to nobody (friction
+   20261122170129-1383e172): no claim, and either its inputs are only assumed
+   (an adoption nothing explained) or nothing configured names it (neither a
+   preset nor a section of a configured project, e.g. a preset since
+   deregistered). Its ownership of the services it holds can be released."
+  [ctx id]
+  (let [a (active-entry ctx id)
+        [pid section?] (str/split (str id) #"/" 2)]
+    (boolean (and a (empty? (:claims a))
+                  (not (get-in a [:usage :in-use?]))
+                  (or (= :assumed (:inputs a))
+                      (not (or (configured ctx id)
+                               (and section? (get-in ctx [:settings :compose/projects pid])))))))))
+
+(defn forget-sections!
+  "Stop tracking active sections `ids` WITHOUT touching their containers or
+   programs: their ownership of what they hold is released, so a section that
+   recreates those services holds them next. Answers the ids forgotten."
+  [ctx ids]
+  (let [gone (vec (filter #(active-entry ctx %) ids))]
+    (when (seq gone)
+      (swap! (:state ctx) #(reduce forget % gone))
+      (persist! ctx))
+    gone))
 
 (defn ps-profile
   "Result<{:profile :needs :running}> for `p`; touches it when active. A
@@ -867,61 +920,107 @@
                                            (or (:needs e) (:services e))))))))
     e))
 
+(defn- adopt-presets
+  "{:entries [Active] :ended [id]}: the configured presets `adopt-plan` would
+   take, and the tombstones it found ended. Reads the engine, writes nothing."
+  [ctx now]
+  (let [{:keys [engine settings]} ctx
+        rows (for [[id p] (sort-by key (:compose/profiles settings))
+                   :when (not (active-entry ctx id))
+                   ;; no compose project: nothing runs in docker to adopt
+                   :when (not (program/programs-only? p))
+                   :let [closure (port/-closure engine p)]
+                   :when (r/ok? closure)
+                   :let [running (port/-running engine p)]
+                   :when (r/ok? running)
+                   ;; taken down on purpose: what still runs is another section's
+                   :let [tomb (get-in @(:state ctx) [:section-tombstones id])
+                         over? (boolean (and tomb (tombstone-ended? tomb (:ok closure) (:ok running))))]
+                   :when (or (nil? tomb) over?)]
+               {:ended (when over? id)
+                :entry (when (some (:ok running) (:ok closure))
+                         ;; what a holder says it runs from, else assumed
+                         (let [{p' :profile assumed? :assumed?} (adopt-profile ctx p)]
+                           (cond-> (adopt-entry p' (:ok closure) now)
+                             assumed? (assoc :inputs :assumed))))})]
+    {:entries (vec (keep :entry rows)) :ended (vec (keep :ended rows))}))
+
+(defn- adopt-strays
+  "[Active]: one `<project>/adopted` entry per configured compose project for
+   its running services no entry of `active` (nor an earlier stray) accounts
+   for. Reads the engine, writes nothing."
+  [ctx active now]
+  (let [{:keys [engine settings]} ctx
+        owned (fn [project taken]
+                (into #{} (comp (filter #(= project (:project %))) (mapcat :services))
+                      (concat (vals active) taken)))]
+    (reduce (fn [taken [_ proj]]
+              (let [whole (target/project-profile proj)
+                    running (port/-running engine whole)
+                    ;; what a live stack run holds is the run's, never a stray
+                    held (get (stack/stack-held (into {} (map (fn [[k e]] [k (:plan e)]))
+                                                      (:stacks @(:state ctx))))
+                              (profile/project whole) #{})
+                    unowned (when (r/ok? running)
+                              (vec (remove (some-fn (owned (profile/project whole) taken) held)
+                                           (:ok running))))]
+                (if (seq unowned)
+                  (let [closure (port/-closure engine (assoc whole :profile/services unowned))
+                        needs (if (r/ok? closure) (:ok closure) unowned)]
+                    ;; nothing says which checkout a stray came from
+                    (conj taken (assoc (adopt-entry (target/section proj ["adopted"] unowned)
+                                                    unowned needs now)
+                                       :inputs :assumed)))
+                  taken)))
+            []
+            ;; a project with no compose project has no stray container
+            (remove (comp program/programs-only? target/project-profile val)
+                    (sort-by key (:compose/projects settings))))))
+
+(defn adopt-plan
+  "{:presets [Active] :strays [Active] :ended [id]}: what `adopt!` would take
+   charge of now, and the down tombstones it would drop as ended. Asks the
+   engine only what runs; changes no state and writes no file (friction
+   20261129003439-7de7b951: `adopt dry_run=true` answers this)."
+  [ctx]
+  (let [now ((:now ctx))
+        {:keys [entries ended]} (adopt-presets ctx now)
+        active (into (:active @(:state ctx)) (map (juxt :profile/id identity)) entries)]
+    {:presets entries :strays (adopt-strays ctx active now) :ended ended}))
+
+(defn adopt-plan-view
+  "The rows a dry-run adopt answers: one {:id :services :inputs} per entry of
+   `plan` (`adopt-plan`), the presets first."
+  [{:keys [presets strays]}]
+  (mapv (fn [e] (cond-> {:id (:profile/id e) :project (:project e) :services (:services e)}
+                  (:needs e) (assoc :needs (:needs e))
+                  (= :assumed (:inputs e)) (assoc :inputs "assumed")))
+        (concat presets strays)))
+
 (defn adopt!
   "Take charge, with a fresh idle clock, of what runs without an owner:
    configured presets that are running, and the running services of configured
    compose projects that no active profile accounts for (as section
    `<project>/adopted`, needing their depends_on closure). Configured projects
-   that share one compose project adopt each stray once, in id order. Answers
-   the adopted ids."
-  [ctx]
-  (let [{:keys [engine settings]} ctx
-        now ((:now ctx))
-        presets (vec (for [[id p] (sort-by key (:compose/profiles settings))
-                           :when (not (active-entry ctx id))
-                           ;; no compose project: nothing runs in docker to adopt
-                           :when (not (program/programs-only? p))
-                           :let [closure (port/-closure engine p)]
-                           :when (r/ok? closure)
-                           :let [running (port/-running engine p)]
-                           :when (and (r/ok? running) (some (:ok running) (:ok closure)))
-                           ;; what a holder says it runs from, else assumed
-                           :let [{p' :profile assumed? :assumed?} (adopt-profile ctx p)]]
-                       (cond-> (adopt-entry p' (:ok closure) now)
-                         assumed? (assoc :inputs :assumed))))
-        _ (swap! (:state ctx) update :active into (map (juxt :profile/id identity)) presets)
-        owned (fn [project taken]
-                (into #{} (comp (filter #(= project (:project %))) (mapcat :services))
-                      (concat (vals (:active @(:state ctx))) taken)))
-        strays (reduce (fn [taken [_ proj]]
-                         (let [whole (target/project-profile proj)
-                               running (port/-running engine whole)
-                               ;; what a live stack run holds is the run's, never a stray
-                               held (get (stack/stack-held (into {} (map (fn [[k e]] [k (:plan e)]))
-                                                                 (:stacks @(:state ctx))))
-                                         (profile/project whole) #{})
-                               unowned (when (r/ok? running)
-                                         (vec (remove (some-fn (owned (profile/project whole) taken) held)
-                                                      (:ok running))))]
-                           (if (seq unowned)
-                             (let [closure (port/-closure engine (assoc whole :profile/services unowned))
-                                   needs (if (r/ok? closure) (:ok closure) unowned)]
-                               ;; nothing says which checkout a stray came from
-                               (conj taken (assoc (adopt-entry (target/section proj ["adopted"] unowned)
-                                                               unowned needs now)
-                                                  :inputs :assumed)))
-                             taken)))
-                       []
-                       ;; a project with no compose project has no stray container
-                       (remove (comp program/programs-only? target/project-profile val)
-                               (sort-by key (:compose/projects settings))))
-        adopted (into presets strays)]
-    (when (seq strays)
-      (swap! (:state ctx) update :active
-             (fn [active] (reduce (fn [m e] (update m (:profile/id e) merge-adopted e))
-                                  active strays))))
-    (when (seq adopted) (persist! ctx))
-    (mapv :profile/id adopted)))
+   that share one compose project adopt each stray once, in id order. A preset
+   taken down on purpose is left alone while its tombstone holds (`entomb`).
+   Answers the adopted ids. `{:dry-run? true}` answers `adopt-plan` instead
+   and changes nothing."
+  ([ctx] (adopt! ctx {}))
+  ([ctx {:keys [dry-run?]}]
+   (let [{:keys [presets strays ended]} (adopt-plan ctx)]
+     (if dry-run?
+       (into presets strays)
+       (let [adopted (into presets strays)]
+         (swap! (:state ctx) update :active into (map (juxt :profile/id identity)) presets)
+         (when (seq strays)
+           (swap! (:state ctx) update :active
+                  (fn [active] (reduce (fn [m e] (update m (:profile/id e) merge-adopted e))
+                                       active strays))))
+         (when (seq ended)
+           (swap! (:state ctx) update :section-tombstones #(apply dissoc % ended)))
+         (when (or (seq adopted) (seq ended)) (persist! ctx))
+         (mapv :profile/id adopted))))))
 
 ;; ---------------------------------------------------------------------------
 ;; reads

@@ -115,6 +115,103 @@
         (is (empty? (stub/networks (e c))))
         (is (empty? (:stacks @(:state c))))))))
 
+(deftest a-taken-host-port-is-refused-before-anything-starts
+  ;; friction 20261127233900-75c4a678: plan admitted, stack-up failed at the
+  ;; provider's port 3000 that another container already published
+  (let [c (ctx)]
+    (stub/host-bindings! (e c) "pg" {"db" [{:port 5432 :host-ip "127.0.0.1" :target 5432 :override "PG_HOST_PORT"}]})
+    (stub/listening! (e c) {5432 {:holder "h5wa-xtdb-1" :kind :container}})
+    (let [p (stacks/plan c {:stack "shop"})
+          adm (get-in p [:ok :admission])]
+      (is (r/ok? p))
+      (is (= :compose/host-port-taken (:error adm)))
+      (is (= [{:instance "pg/postgres" :service "db" :port 5432 :host-ip "127.0.0.1"
+               :holder "h5wa-xtdb-1" :override "PG_HOST_PORT"}]
+             (:conflicts adm)))
+      (is (re-find #"PG_HOST_PORT" (:message adm)))
+      (is (re-find #"REFUSED" (get-in p [:ok :text]))))
+    (let [res (stacks/stack-up! c {:stack "shop"})]
+      (is (= :compose/host-port-taken (:error res)))
+      (is (empty? (ups c)) "nothing started")
+      (is (empty? (:stacks @(:state c))) "nothing recorded"))
+    (testing "an instance already running holds its own port: no conflict"
+      (swap! (:world (e c)) assoc-in [:running "pg"] #{"db"})
+      (is (= :ok (get-in (stacks/plan c {:stack "shop"}) [:ok :admission]))))))
+
+(defrecord PressureHost [avail swap-free swap-total load1 cpus]
+  port/IHostMemory
+  (-mem-available [_] (r/ok avail))
+  port/IHostPressure
+  (-pressure [_] (r/ok {:swap-free swap-free :swap-total swap-total :load1 load1 :cpus cpus})))
+
+(deftest admission-counts-consumers-and-host-pressure
+  ;; friction 20261123131731-0efefcbd (1): only instances were budgeted
+  (let [gb (* 1024 1024 1024)
+        base (ctx)
+        c (-> base
+              (assoc-in [:settings :compose/host-reserve] "2g")
+              (assoc-in [:settings :compose/projects "shop" :project/resources] {:mem "6g"})
+              (assoc :host-memory (->PressureHost (* 7 gb) (* 8 gb) (* 8 gb) 2.0 8)))]
+    (testing "a consumer's declared footprint is in the host demand"
+      (let [adm (get-in (stacks/plan c {:stack "shop"}) [:ok :admission])]
+        (is (= :compose/over-budget (:error adm)) (pr-str adm))
+        (is (= {"shop" (* 6 gb)} (:consumers adm)))))
+    (testing "with room for it, admitted"
+      (is (= :ok (get-in (stacks/plan (assoc c :host-memory (->PressureHost (* 20 gb) (* 8 gb) (* 8 gb) 2.0 8))
+                                      {:stack "shop"})
+                         [:ok :admission]))))
+    (testing "swap nearly full or load over the bound refuses, naming the reading"
+      (let [tight (-> c
+                      (assoc :host-memory (->PressureHost (* 20 gb) (quot gb 4) (* 8 gb) 41.0 22))
+                      (assoc-in [:settings :compose/min-swap-free] "1g")
+                      (assoc-in [:settings :compose/max-load-per-cpu] 1.5))
+            adm (get-in (stacks/plan tight {:stack "shop"}) [:ok :admission])]
+        (is (= :compose/host-pressure (:error adm)))
+        (is (= #{:swap :load} (set (map :basis (:pressure adm)))))
+        (is (= :compose/host-pressure (:error (stacks/stack-up! tight {:stack "shop"}))))
+        (is (empty? (:stacks @(:state tight))) "nothing recorded")))))
+
+(deftest a-starting-stack-says-so-and-a-down-cancels-it
+  ;; friction 20261123131731-0efefcbd (2)(3)
+  (let [c (ctx)
+        in-pg (promise)
+        go-on (promise)]
+    (stub/on-call! (e c) (fn [[m p]] (when (and (= :up-project m) (= "pg" p))
+                                       (deliver in-pg true) @go-on)))
+    (let [up (future (stacks/stack-up! c {:stack "shop" :run "shoprun9"}))]
+      (is (deref in-pg 5000 false))
+      (let [row (first (:stacks (:ok (stacks/stack-status c {:run "shoprun9"}))))]
+        (is (= :starting (:status row)) "still starting, not partial")
+        (is (re-find #"pg/postgres" (str (:step row))) "the step it is in"))
+      (let [t0 (System/nanoTime)
+            down (stacks/stack-down! c {:run "shoprun9"})]
+        (is (< (- (System/nanoTime) t0) 2e9) "answers at once, without waiting for the up")
+        (is (= ["shoprun9"] (:cancelling (:ok down))) (pr-str down)))
+      (stub/on-call! (e c) nil)
+      (deliver go-on true)
+      (let [res (deref up 10000 :timeout)]
+        (is (= :compose/stack-up-cancelled (:error res)) (pr-str res))
+        (is (not-any? #(= "shop-shoprun9" (second %)) (ups c)) "the consumer never started")
+        (is (empty? (:stacks @(:state c))) "what it started was taken down")))))
+
+(deftest stack-down-names-kept-volumes-and-removes-run-owned-ones-on-request
+  ;; friction 20261123124502-22584ea8: every run leaked its consumer volumes
+  (doseq [[opts removed?] [[{} false] [{:volumes? true} true]]]
+    (let [c (ctx)
+          run (get-in (stacks/stack-up! c {:stack "shop"}) [:ok :run])
+          cp (str "shop-" run)]
+      (stub/volumes! (e c) {cp #{(str cp "_pgdata") (str cp "_redis")}
+                            "pg" #{"pg_db-data"}})
+      (let [rep (first (:runs (:ok (stacks/stack-down! c (assoc opts :run run)))))]
+        (if removed?
+          (do (is (= [(str cp "_pgdata") (str cp "_redis")] (:removed-volumes rep)))
+              (is (nil? (:kept-volumes rep)))
+              (is (= #{} (stub/volumes (e c) cp))))
+          (do (is (= [(str cp "_pgdata") (str cp "_redis")] (:kept-volumes rep)))
+              (is (re-find #"volumes=true" (:volumes-hint rep)))
+              (is (= 2 (count (stub/volumes (e c) cp))))))
+        (is (= #{"pg_db-data"} (stub/volumes (e c) "pg")) "a shared provider's volume is never touched")))))
+
 (deftest a-down-buries-the-run
   ;; card 20261123154055-78bb6d45: the merge removes a run only for its tombstone
   (let [c (ctx)

@@ -64,10 +64,26 @@
 ;; ---------------------------------------------------------------------------
 ;; context
 
-(defn- build-settings
-  "Result<Settings> from merged config `cfg`, reading the profiles file."
+(defn- with-includes
+  "{:cfg cfg' :includes [{:path :error?}]}: `cfg` with every
+   :compose/include entry (a file, or a project directory holding
+   .hive-compose.edn) merged in (`config/merge-include`): a project declares
+   itself in its own repository (friction 20261123121835-70285201). An entry
+   that cannot be read is named under :includes with its :error, never fatal."
   [cfg]
-  (let [home (System/getProperty "user.home")]
+  (let [home (System/getProperty "user.home")
+        rows (for [p (:compose/include cfg)
+                   :let [path (str/replace (str p) #"^~(?=/|$)" home)]]
+               (files/read-include path config/include-file))]
+    {:cfg (reduce (fn [c {:keys [block dir]}] (if block (config/merge-include c block dir) c)) cfg rows)
+     :includes (mapv #(select-keys % [:path :error]) rows)}))
+
+(defn- build-settings
+  "Result<Settings> from merged config `cfg` (its :compose/include files
+   merged in, see `with-includes`), reading the profiles file."
+  [cfg]
+  (let [home (System/getProperty "user.home")
+        cfg (:cfg (with-includes cfg))]
     (r/let-ok [file-profiles (files/read-profiles (config/profiles-file cfg home))]
       (config/settings cfg file-profiles home))))
 
@@ -78,18 +94,56 @@
    with no host it answers {}."
   (addon-host/soft 'hive-mcp.addons.core/addon-declared-config (constantly {})))
 
-(defn- declared-config
-  "{:block m :source s}: the addon config block as declared NOW and where it
-   came from. `:compose/config-source` (a 0-arity fn, for tests and non-MCP
-   hosts) when `base` carries one, else the host's declared-config reader.
-   Anything but a map counts as {}."
+(defn- host-config-file
+  "Path of the host config file the declared block is read from at reload:
+   `:compose/host-config-file`, else the host's own path
+   (hive-mcp.config.io/config-path, a string var), else
+   ~/.config/hive-mcp/config.edn."
   [base]
-  (let [own (:compose/config-source base)
-        m (if own (own) (host-declared-config addon-id-value))]
-    {:block (if (map? m) m {})
-     :source (cond own :config-source
-                   (map? m) :host-config
-                   :else :none)}))
+  (or (:compose/host-config-file base)
+      (let [v (some-> (addon-host/resolve-var 'hive-mcp.config.io/config-path) deref)]
+        (when (string? v) v))
+      (str (System/getProperty "user.home") "/.config/hive-mcp/config.edn")))
+
+(defn- file-block
+  "{:block m :path p} of the addon block in the host config FILE at `path`
+   (`:addons \"hive.compose\"`, {} when absent), or {:error msg :path p} when
+   the file is missing or does not read as a map. References are left as
+   written (the addon renders them itself)."
+  [path]
+  (let [res (files/read-host-config path)]
+    (if (and (r/ok? res) (map? (:ok res)))
+      (let [m (get-in (:ok res) [:addons addon-id-value])]
+        {:block (if (map? m) m {}) :path path})
+      {:error (if (r/err? res) (str (or (:message res) (:error res))) "not a map") :path path})))
+
+(defn- declared-config
+  "{:block m :source s :config-file {..}?}: the addon config block as declared
+   NOW and where it came from. `:compose/config-source` (a 0-arity fn, for
+   tests and non-MCP hosts) when `base` carries one. Else, with `disk?`
+   (reload), the host config FILE read afresh (friction
+   20261123121830-71404302: the host keeps the config it loaded in memory, so
+   an edit was invisible until `project config reload`); :config-file says
+   which file and whether the host's loaded copy differs from it, and a file
+   that cannot be read falls back to the host's copy with :config-file :error.
+   Else (init) the host's declared-config reader. Anything but a map counts
+   as {}."
+  ([base] (declared-config base false))
+  ([base disk?]
+   (let [own (:compose/config-source base)
+         host-read (or (:compose/host-declared-config base) #(host-declared-config addon-id-value))
+         host (fn [] (let [m (host-read)] (if (map? m) m {})))]
+     (cond
+       own (let [m (own)] {:block (if (map? m) m {}) :source :config-source})
+       disk? (let [{:keys [block error path]} (file-block (host-config-file base))
+                   held (host)]
+               (if error
+                 {:block held :source :host-config :config-file {:path path :error error}}
+                 {:block block :source :host-config-file
+                  :config-file {:path path :differs-from-host? (not= block held)}}))
+       :else (let [m (host-read)]
+               {:block (if (map? m) m {})
+                :source (if (map? m) :host-config :none)})))))
 
 (defn- merged-config
   "The config the addon runs on: `seed`, then the declared block, then the
@@ -97,23 +151,27 @@
    host built it by merging the block declared at that time (`declared-then`)
    under its options, so the entries it still holds unchanged from that block
    are dropped and the block declared now takes their place. One function for
-   init and reload, so a reload sees exactly what a fresh init would."
-  [seed runtime-config declared-then]
-  (let [base (merge (:addon/config seed) seed (:addon/config runtime-config))
-        own (into {} (remove (fn [[k v]] (and (contains? declared-then k)
-                                              (= v (get declared-then k)))))
-                  runtime-config)
-        {:keys [block source]} (declared-config (merge base own))]
-    {:cfg (merge base block own)
-     :declared block
-     :source source}))
+   init and reload, so a reload sees exactly what a fresh init would; `disk?`
+   (reload) reads the declared block from the host config file itself (see
+   `declared-config`)."
+  ([seed runtime-config declared-then] (merged-config seed runtime-config declared-then false))
+  ([seed runtime-config declared-then disk?]
+   (let [base (merge (:addon/config seed) seed (:addon/config runtime-config))
+         own (into {} (remove (fn [[k v]] (and (contains? declared-then k)
+                                                (= v (get declared-then k)))))
+                   runtime-config)
+         {:keys [block source config-file]} (declared-config (merge base own) disk?)]
+     (cond-> {:cfg (merge base block own)
+              :declared block
+              :source source}
+       config-file (assoc :config-file config-file)))))
 
 (defn- build-ctx
   "The context. Unless `:compose/save!` is injected, every save merges with the
    state file (`files/sync-state!`) and `:sync!` does the same from the reaper,
    so an instance sharing the file through a hot remount loses nothing."
   [cfg settings persisted]
-  (let [st (merge {:active {} :current nil} (select-keys persisted [:active :current :stacks :preexisting]))
+  (let [st (merge {:active {} :current nil} (select-keys persisted [:active :current :stacks :preexisting :section-tombstones]))
         state (atom st)
         base (atom st)
         sync! #(files/sync-state! (:compose/state-file settings) base state)]
@@ -150,7 +208,8 @@
      ;; hc-10 why: the trace store the otel provider runs (Tempo on its host port)
      :trace-query (or (:compose/trace-query cfg)
                       (tempo/make-query {:base-url (or (:compose/tempo-url cfg) default-tempo-url)}))
-     :state-dir (:compose/runs-dir cfg)
+     ;; the state root: :compose/state-dir (legacy :compose/runs-dir, a trailing /runs stripped)
+     :state-dir (config/state-dir cfg)
      :note! (:compose/why-note! cfg)}))
 
 ;; ---------------------------------------------------------------------------
@@ -278,6 +337,44 @@
       (with-warnings (run-command a command params)
         [(select-keys checked [:unknown :did-you-mean :valid :hint])]))))
 
+(def ^:private tool-properties
+  "The compose tool's inputSchema properties, one per param."
+  {"command" {:type "string" :enum commands}
+   "target" {:type "string" :description "[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name, or a,b"}
+   "profile" {:type "string" :description "[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id"}
+   "no_deps" {:type "boolean" :description "[up|switch] start only the named services, not their depends_on (which must already run)"}
+   "wait" {:type "boolean" :description "[up|switch|stack-up|test] wait until the started services are healthy (stack-up and test: default true)"}
+   "recreate" {:type "boolean" :description "[restart] recreate the containers (up --force-recreate --no-deps) instead of restarting them in place"}
+   "allow_orphans" {:type "boolean" :description "[up|switch|restart|claim] go ahead although processes a dead docker daemon left running still hold the section's volumes or ports (refused by default, naming them)"}
+   "allow_shared" {:type "boolean" :description "[up|switch|restart|claim] recreate a service another live section holds (refused by default, naming the holder section and its agents)"}
+   "env" {:type "object" :description "[up|switch|restart|build] extra environment for compose interpolation, e.g. {\"HOST_GATEWAY_IP\": \"192.168.1.5\"}; a value {\"pass\": \"<store path>\"} is read from pass when the containers are created (or, for build, when the build runs: a secret interpolated into a build arg stays in the image history), and shown only as pass:<path>. The section remembers it for later up/restart/reaper passes (status call-env-keys); a null value (\"VAR\": null) forgets VAR (a no-op when not remembered); a reload that changes VAR's declared value forgets it too"}
+   "services" {:type "string" :description "[build] the services to build, a,b (default every service of the section's closure that declares build:); each must be in the section and declare build:"}
+   "no_cache" {:type "boolean" :description "[build] build without the layer cache (--no-cache)"}
+   "pull" {:type "boolean" :description "[build] pull newer base images first (--pull)"}
+   "project" {:type "string" :description "[targets] scope the listing to these configured projects (A,B; default every one: a scoped call never reads a project it was not asked about); [touch] with no target: only the sections of this project; [nrepl] only this project's routes; [flaky] only runs against this project"}
+   "suite" {:type "string" :description "[flaky] only cases of this suite"}
+   "limit" {:type "integer" :description "[flaky] how many ranked cases (default 20)"}
+   "agent" {:type "string" :description "[claim|release] the agent claiming; defaults to the caller's agent_id"}
+   "note" {:type "string" :description "[claim] what the agent works on (required with ttl_minutes)"}
+   "ttl_minutes" {:type "integer" :description "[claim] make it a WAVE claim: live for this many minutes (at most :compose/claim-max-ttl-minutes, default 480) whether or not the owner (an agent or a coordinator, agent=coordinator:..) stays in the swarm; claim again to move its end, release to end it now"}
+   "volumes" {:type "boolean" :description "[stack-down] also remove the named volumes of the run's own consumer compose projects (never a provider's); without it they are named under kept-volumes"}
+   "stop" {:type "boolean" :description "[release] stop the section now when no claim is left (what other sections need stays up)"}
+   "path" {:type "string" :description "[nrepl] a file or directory: answers the shared nREPL that drives it"}
+   "tail" {:type "integer" :description "[logs] lines per service (default 100)"}
+   "stack" {:type "string" :description "[stack-up|stack-down|stack-status|plan] stack id under :compose/stacks"}
+   "test" {:type "string" :description "[why] the failed test: a case id (orders.place_boom_order) or <suite>/<project>/<case>"}
+   "run" {:type "string" :description "[stack-up|stack-down|stack-status|plan|faults|why|test] the stack run id, ^[a-z0-9]{3,40}$ (stack-up default <stack><6 hex>, test default test<6 hex>); claim/release a run with target=stack:<run>"}
+   "suites" {:type "string" :description "[test] suite ids under :compose/suites, X,Y (default all)"}
+   "projects" {:type "string" :description "[test] projects under test, A,B (default every project a selected suite applies to)"}
+   "keep_up" {:type "boolean" :description "[test] keep the stack up even when every cell passed (a failed matrix always stays up)"}
+   "dry_run" {:type "boolean" :description "[test|adopt] test: answer the matrix, the stack plan and every runner spec; start nothing. adopt: answer what would be adopted; change no state"}
+   "variants" {:type "string" :description "[test] only these env variants of the suites that declare :suite/variants, a,b (default every variant); each selected suite with variants must declare every named one, else refused; a suite without variants runs once. The variant env reaches the suite RUNNER only, never the stack's consumers (no restart or re-env per variant)"}
+   "skip_fails" {:type "boolean" :description "[test] a skipped case fails its cell (the case stays skipped in the report); default each suite's :suite/skip-fails?, else false"}
+   "all" {:type "boolean" :description "[test] run the whole matrix (every suite against every project its suites apply to) when neither suites nor projects is given; without it such a call is refused, naming what it would run (dry_run plans it anyway)"}
+   "op" {:type "string" :enum ["add" "remove" "reset" "list"] :description "[faults] what to do (default list)"}
+   "proxy" {:type "string" :description "[faults] proxy name <consumer>.<capability>"}
+   "toxic" {:type "object" :description "[faults] {type, attributes, stream, toxicity, name}: type latency|timeout|bandwidth|reset_peer|slow_close|limit_data|slicer"}})
+
 (defn tool [a]
   {:name "compose"
    :description (str "docker compose sections for local development. Name a TARGET (a service or native compose "
@@ -311,40 +408,7 @@
                      "the host's own keys are always accepted (" (api/host-params-line) "), and a null value is no param. "
                      "command=help lists every command with its params.")
    :inputSchema {:type "object"
-                 :properties {"command" {:type "string" :enum commands}
-                              "target" {:type "string" :description "[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name, or a,b"}
-                              "profile" {:type "string" :description "[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id"}
-                              "no_deps" {:type "boolean" :description "[up|switch] start only the named services, not their depends_on (which must already run)"}
-                              "wait" {:type "boolean" :description "[up|switch|stack-up|test] wait until the started services are healthy (stack-up and test: default true)"}
-                              "recreate" {:type "boolean" :description "[restart] recreate the containers (up --force-recreate --no-deps) instead of restarting them in place"}
-                              "allow_orphans" {:type "boolean" :description "[up|switch|restart|claim] go ahead although processes a dead docker daemon left running still hold the section's volumes or ports (refused by default, naming them)"}
-                              "allow_shared" {:type "boolean" :description "[up|switch|restart|claim] recreate a service another live section holds (refused by default, naming the holder section and its agents)"}
-                              "env" {:type "object" :description "[up|switch|restart|build] extra environment for compose interpolation, e.g. {\"HOST_GATEWAY_IP\": \"192.168.1.5\"}; a value {\"pass\": \"<store path>\"} is read from pass when the containers are created (or, for build, when the build runs: a secret interpolated into a build arg stays in the image history), and shown only as pass:<path>. The section remembers it for later up/restart/reaper passes (status call-env-keys); a null value (\"VAR\": null) forgets VAR (a no-op when not remembered); a reload that changes VAR's declared value forgets it too"}
-                              "services" {:type "string" :description "[build] the services to build, a,b (default every service of the section's closure that declares build:); each must be in the section and declare build:"}
-                              "no_cache" {:type "boolean" :description "[build] build without the layer cache (--no-cache)"}
-                              "pull" {:type "boolean" :description "[build] pull newer base images first (--pull)"}
-                              "project" {:type "string" :description "[targets] scope the listing to these configured projects (A,B; default every one: a scoped call never reads a project it was not asked about); [touch] with no target: only the sections of this project; [nrepl] only this project's routes; [flaky] only runs against this project"}
-                              "suite" {:type "string" :description "[flaky] only cases of this suite"}
-                              "limit" {:type "integer" :description "[flaky] how many ranked cases (default 20)"}
-                              "agent" {:type "string" :description "[claim|release] the agent claiming; defaults to the caller's agent_id"}
-                              "note" {:type "string" :description "[claim] what the agent works on (required with ttl_minutes)"}
-                              "ttl_minutes" {:type "integer" :description "[claim] make it a WAVE claim: live for this many minutes (at most :compose/claim-max-ttl-minutes, default 480) whether or not the owner (an agent or a coordinator, agent=coordinator:..) stays in the swarm; claim again to move its end, release to end it now"}
-                              "stop" {:type "boolean" :description "[release] stop the section now when no claim is left (what other sections need stays up)"}
-                              "path" {:type "string" :description "[nrepl] a file or directory: answers the shared nREPL that drives it"}
-                              "tail" {:type "integer" :description "[logs] lines per service (default 100)"}
-                              "stack" {:type "string" :description "[stack-up|stack-down|stack-status|plan] stack id under :compose/stacks"}
-                              "test" {:type "string" :description "[why] the failed test: a case id (orders.place_boom_order) or <suite>/<project>/<case>"}
-                              "run" {:type "string" :description "[stack-up|stack-down|stack-status|plan|faults|why|test] the stack run id, ^[a-z0-9]{3,40}$ (stack-up default <stack><6 hex>, test default test<6 hex>); claim/release a run with target=stack:<run>"}
-                              "suites" {:type "string" :description "[test] suite ids under :compose/suites, X,Y (default all)"}
-                              "projects" {:type "string" :description "[test] projects under test, A,B (default every project a selected suite applies to)"}
-                              "keep_up" {:type "boolean" :description "[test] keep the stack up even when every cell passed (a failed matrix always stays up)"}
-                              "dry_run" {:type "boolean" :description "[test] answer the matrix, the stack plan and every runner spec; start nothing"}
-                              "variants" {:type "string" :description "[test] only these env variants of the suites that declare :suite/variants, a,b (default every variant); each selected suite with variants must declare every named one, else refused; a suite without variants runs once. The variant env reaches the suite RUNNER only, never the stack's consumers (no restart or re-env per variant)"}
-                              "skip_fails" {:type "boolean" :description "[test] a skipped case fails its cell (the case stays skipped in the report); default each suite's :suite/skip-fails?, else false"}
-                              "all" {:type "boolean" :description "[test] run the whole matrix (every suite against every project its suites apply to) when neither suites nor projects is given; without it such a call is refused, naming what it would run (dry_run plans it anyway)"}
-                              "op" {:type "string" :enum ["add" "remove" "reset" "list"] :description "[faults] what to do (default list)"}
-                              "proxy" {:type "string" :description "[faults] proxy name <consumer>.<capability>"}
-                              "toxic" {:type "object" :description "[faults] {type, attributes, stream, toxicity, name}: type latency|timeout|bandwidth|reset_peer|slow_close|limit_data|slicer"}}
+                 :properties tool-properties
                  :required ["command"]}
    :handler (fn [params]
               (result->content (dispatch a (str (param params "command")) params)))})
@@ -435,7 +499,7 @@
   [{:keys [state seed]}]
   (locking state
     (let [{:keys [runtime-config declared ctx] old-cfg :cfg} @state
-          {:keys [cfg source]} (merged-config seed runtime-config declared)
+          {:keys [cfg source config-file]} (merged-config seed runtime-config declared true)
           api-changed? (not= (api/config old-cfg) (api/config cfg))
           old (:settings ctx)]
       (r/let-ok [settings (build-settings cfg)]
@@ -456,6 +520,12 @@
                                          (seq (:restart-required diff))
                                          (conj (str "settings applied at the next initialize!: "
                                                     (str/join ", " (map name (:restart-required diff))))))}
+                  ;; which host config file was read, and whether the host's loaded copy differs
+                  config-file (assoc :config-file config-file)
+                  ;; project-local declarations read (:compose/include), each with its error
+                  (seq (:compose/include cfg)) (assoc :includes (:includes (with-includes cfg)))
+                  (:differs-from-host? config-file)
+                  (assoc :host-config-note "config.edn on disk differs from the copy hive-mcp holds in memory: this reload used the file; other hive-mcp readers see the edit after `project config reload`")
                   (empty? diff) (assoc :note "the declared config matches what was running; nothing changed")
                   ;; {section [var]}: remembered call env whose declared value the reload changed
                   (seq dropped) (assoc :call-env-dropped dropped))))))))

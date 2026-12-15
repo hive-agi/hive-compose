@@ -132,6 +132,41 @@
         "each shared service says what the engine did")
     (is (= 1 (count calls)))))
 
+(deftest an-unowned-holder-is-named-and-released-on-consent
+  ;; friction 20261122170129-1383e172: a section nobody claims and nothing
+  ;; configured names (here an adoption with assumed inputs) held the shared
+  ;; services, and no live section could take them over
+  (let [orphan {:profile/id "dc/adopted" :project "dc" :services ["auth-service" "envoy" "sisf-web-relay"]
+                :profile {:profile/id "dc/adopted" :profile/dir "/w/dc" :profile/project "dc"
+                          :profile/services ["auth-service" "envoy" "sisf-web-relay"]}
+                :inputs :assumed :started-at 0 :last-touch 0}
+        e (stub/engine {} {"dc" #{"auth-service" "envoy" "sisf-web-relay"}} {"dc" model})
+        state-file (str (System/getProperty "java.io.tmpdir") "/hc-own-unowned-" (System/nanoTime) ".edn")
+        _ (spit state-file (pr-str {:active {"dc/adopted" orphan} :current nil}))
+        a (addon/make-addon {:compose/engine e :compose/process-table nil :compose/runner nil
+                             :compose/state-file state-file :compose/config-source (constantly {})
+                             :compose/profiles-file "/nonexistent/profiles.edn" :compose/projects projects
+                             :compose/swarm? false :compose/notify? false :compose/adopt? false
+                             :compose/initial-delay-ms 3600000})
+        call #(let [res ((:handler (addon/tool a)) %)]
+                {:res (json/read-str (get-in res [:content 0 :text]) :key-fn keyword) :error? (:isError res)})]
+    (try
+      (.initialize! ^hive_addon.protocol.IAddon a {})
+      (let [{:keys [res error?]} (call {"command" "up" "target" "dc/sisf-escala"})]
+        (is error? "its inputs are unknown: consent is needed")
+        (is (= "held-by-another-section" (:error res)))
+        (is (true? (get-in res [:holders 0 :unowned?])))
+        (is (re-find #"unowned" (:message res)))
+        (is (re-find #"releases" (:hint res))))
+      (let [{:keys [res error?]} (call {"command" "up" "target" "dc/sisf-escala" "allow_shared" true})]
+        (is (not error?))
+        (is (= ["dc/adopted"] (:released-holders res)))
+        (is (not (contains? (:active @(:state (:ctx @(:state a)))) "dc/adopted"))
+            "the unowned section no longer holds"))
+      (finally
+        (.shutdown! ^hive_addon.protocol.IAddon a)
+        (.delete (java.io.File. state-file))))))
+
 (deftest a-failed-check-never-blocks
   (let [e (stub/engine {} {} {"dc" model})
         ctx {:engine e :state (atom {:active {"dc/envoy" (holder-entry)}})}

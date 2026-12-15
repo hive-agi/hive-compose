@@ -241,9 +241,20 @@
   (let [o (dissoc (stack-opts params) :wait?)]
     (config/mark-plan (stacks/plan ctx o) (:settings ctx) (:stack o) (:exists? ctx))))
 
+(defn why-answer
+  "What the `why` verb answers of bundle `b` (friction
+   20261123124454-26ebcb19): the paths, the summary, the case, the gaps, the
+   span path and how many log lines each service has in the bundle files,
+   never the logs, traces or markdown themselves (they cost the caller tens
+   of thousands of tokens and the files already hold them). Pure."
+  [b]
+  (cond-> (select-keys b [:why/test-id :why/run :why/summary :why/case :why/files :why/gaps
+                          :why/span-path :why/failing-span :why/log-anchor])
+    (seq (:why/logs b)) (assoc :why/log-lines (into (sorted-map) (map (fn [[s ls]] [s (count ls)])) (:why/logs b)))))
+
 (defn- why [{:keys [ctx]} params]
   (r/map-ok (why/why! ctx {:test (str-param params "test") :run (str-param params "run")})
-            #(dissoc % :why/markdown)))
+            why-answer))
 
 (defn- restart
   "A target is restarted from the live section holding its services (its
@@ -351,8 +362,12 @@
     :verb/help "run the idle reaper now (usage pass, then reap)"
     :verb/run (fn [{:keys [tick!]} _] (r/ok (tick!)))}
    {:verb/name "adopt"
-    :verb/help "take charge of running containers no section owns"
-    :verb/run (fn [{:keys [ctx]} _] (r/ok {:adopted (ops/adopt! ctx)}))}
+    :verb/help "take charge of running containers no section owns (a preset taken down on purpose stays down while what it shared runs for others). dry_run answers would-adopt (each section with its services) and changes no state"
+    :verb/run (fn [{:keys [ctx]} params]
+                (if (flag params "dry_run")
+                  (r/ok {:dry-run true :adopted []
+                         :would-adopt (ops/adopt-plan-view (ops/adopt-plan ctx))})
+                  (r/ok {:adopted (ops/adopt! ctx)})))}
    {:verb/name "projects"
     :verb/help "every compose project on the host"
     :verb/run (fn [{:keys [ctx]} _]
@@ -373,8 +388,9 @@
     :verb/help "run a stack (:compose/stacks): resolve capabilities, start shared and private instances in order, each waited and health-gated, join them to each consumer's view network hive-<run>-<consumer>, then start the consumers with their wiring env. stack; run (default <stack><6 hex>); wait (default true)"
     :verb/run (with-ctx stacks/stack-up! stack-opts)}
    {:verb/name "stack-down"
-    :verb/help "take a stack run down: consumers, view networks, then the instances no other live run or section keeps (never volumes, never what ran before the run). run, or stack for every run of it"
-    :verb/run (with-ctx stacks/stack-down! #(dissoc (stack-opts %) :wait?))}
+    :verb/help "take a stack run down: consumers, view networks, then the instances no other live run or section keeps (never a provider's volume, never what ran before the run); the run's own consumer volumes are named under kept-volumes, and volumes=true removes them; a run still starting is cancelled at once (cancelling names it) and its stack-up takes down what it started. run, or stack for every run of it"
+    :verb/run (with-ctx stacks/stack-down! #(cond-> (dissoc (stack-opts %) :wait?)
+                                              (flag % "volumes") (assoc :volumes? true)))}
    {:verb/name "stack-status"
     :verb/help "stack runs with their instances' and consumers' containers now. stack; run"
     :verb/run (with-ctx stacks/stack-status #(dissoc (stack-opts %) :wait?))}

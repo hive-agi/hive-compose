@@ -10,6 +10,8 @@
             [hive-compose.pipeline.why :as sut]
             [hive-compose.port :as port]
             [hive-compose.promote.suite :as suite]
+            [hive-compose.promote.why :as why]
+            [hive-compose.verbs]
             [hive-compose.stub :as stub]
             [hive-compose.stub-runner :as stub-runner]
             [hive-compose.stub-trace :as stub-trace]
@@ -220,3 +222,34 @@
       (let [b (:ok (sut/why! (ctx dir "run1" :note! (fn [_] (throw (ex-info "down" {}))))
                              {:test "orders.place_boom_order"}))]
         (is (= :compose/note-failed (get-in b [:why/gaps :note :error])))))))
+
+(deftest the-log-extract-is-anchored-on-the-cases-own-tokens
+  ;; friction 20261123124454-26ebcb19: the extract was the container tail,
+  ;; 120000 lines below the line that explains the failure
+  (let [msg "reverse sync of 9a87e68e-1c2b-4c3d-9e8f-0a1b2c3d4e5f failed with code 99990"
+        noise (fn [i] (str "2026-11-23T15:41:" (format "%02d" (mod i 60)) ".000Z heartbeat ok " i))
+        text (str/join "\n" (concat (map noise (range 300))
+                                    ["2026-11-23T15:26:25.000Z picked record 9a87e68e-1c2b-4c3d-9e8f-0a1b2c3d4e5f"
+                                     "2026-11-23T15:26:26.000Z upserted 0 failed 1 code=99990"
+                                     "2026-11-23T15:26:26.100Z Reverse record sent to Dead Letter Queue"]
+                                    (map noise (range 300 600))))
+        tokens (why/case-tokens {:case/message msg})]
+    (is (= #{"9a87e68e-1c2b-4c3d-9e8f-0a1b2c3d4e5f" "99990"} (set tokens)))
+    (let [{:keys [lines anchored?]} (why/anchored-extract text tokens 1)]
+      (is anchored?)
+      (is (some #(str/includes? % "upserted 0 failed 1") lines))
+      (is (some #(str/includes? % "Dead Letter Queue") lines) "context after a hit")
+      (is (< (count lines) 10) "only the anchored lines, not the tail"))
+    (is (not (:anchored? (why/anchored-extract text ["absent-token-xyz"] 1))))))
+
+(deftest the-why-verb-answers-paths-and-summary-not-logs
+  ;; friction 20261123124454-26ebcb19 (2): the verb inlined ~100 log lines
+  (let [answer (hive-compose.verbs/why-answer
+                {:why/test-id "t" :why/run "r1" :why/summary "t failed"
+                 :why/case {:case/id "t"} :why/files {:md "/x/t.md" :edn "/x/t.edn"}
+                 :why/gaps {:logs-clipped ["p"]} :why/span-path [{:span/name "a"}]
+                 :why/logs {"svc" ["line 1" "line 2"]} :why/traces [{:trace/id "x"}]
+                 :why/markdown "# big"})]
+    (is (= #{:why/test-id :why/run :why/summary :why/case :why/files :why/gaps :why/span-path :why/log-lines}
+           (set (keys answer))))
+    (is (= {"svc" 2} (:why/log-lines answer)) "how many lines each service has in the bundle, not the lines")))

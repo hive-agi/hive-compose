@@ -25,6 +25,35 @@
   [path]
   (read-edn path :compose/profiles-unreadable nil))
 
+(defn read-host-config
+  "Result<map-or-nil> of the host config file (config.edn) at `path`, read
+   afresh: what `reload` declares from (friction 20261123121830-71404302). A
+   missing file is :compose/host-config-missing."
+  [path]
+  (if (.exists (io/file path))
+    (read-edn path :compose/host-config-unreadable nil)
+    (r/err :compose/host-config-missing {:path path :message (str path " does not exist")})))
+
+(defn- include-file
+  "The file :compose/include entry `path` names: `path` itself, or `name`
+   inside it when it is a directory."
+  [path name]
+  (let [f (io/file path)]
+    (if (.isDirectory f) (io/file f name) f)))
+
+(defn read-include
+  "{:path file :dir d :block m} of :compose/include entry `path` (a file, or
+   a directory holding `name`), or {:path :error} when it is missing or does
+   not read as a map. Never throws."
+  [path name]
+  (let [f (include-file path name)]
+    (if-not (.isFile f)
+      {:path (str path) :error (str f " does not exist")}
+      (let [res (read-edn (str f) :compose/include-unreadable nil)]
+        (if (and (r/ok? res) (map? (:ok res)))
+          {:path (str f) :dir (str (.getParentFile (.getAbsoluteFile f))) :block (:ok res)}
+          {:path (str f) :error (if (r/err? res) (str (or (:message res) (:error res))) "not a map")})))))
+
 (defn path-state
   "The filesystem's answer for `path` (the preflight's existence port,
    `hive-compose.promote.config/Exists`): :present, :missing, or :unknown
@@ -82,6 +111,8 @@
     (contains? st :stacks) (assoc :stacks (or (:stacks st) {}))
     ;; per-run tombstones: the only way a run leaves the merge (promote.sync)
     (contains? st :stack-tombstones) (assoc :stack-tombstones (or (:stack-tombstones st) {}))
+    ;; sections taken down on purpose, which adopt! leaves alone (ops/entomb)
+    (contains? st :section-tombstones) (assoc :section-tombstones (or (:section-tombstones st) {}))
     (contains? st :preexisting) (assoc :preexisting (or (:preexisting st) {}))))
 
 (defn sync-state!

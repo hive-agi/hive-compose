@@ -55,6 +55,45 @@
       (is (.isShutdown ^java.util.concurrent.ExecutorService sched))
       (is (= :down (:status (addon/health a)))))))
 
+(deftest the-state-root-has-one-key-and-runs-never-double-nest
+  ;; friction 20261128023022-1403224c: :compose/runs-dir "/x/runs" put cells
+  ;; under /x/runs/runs/<run>/...
+  (let [state-dir-of (fn [extra]
+                       (let [dir (temp-dir)
+                             a (sut/make-addon (merge (config dir (stub/engine {})) {:compose/swarm? false} extra))]
+                         (addon/initialize! a {})
+                         (try (:state-dir (:ctx @(:state a)))
+                              (finally (addon/shutdown! a)))))]
+    (is (= "/tmp/lo01" (state-dir-of {:compose/state-dir "/tmp/lo01"})))
+    (is (= "/tmp/lo01" (state-dir-of {:compose/runs-dir "/tmp/lo01/runs"}))
+        "the legacy key naming the runs dir itself is read as its parent")
+    (is (= "/tmp/lo01" (state-dir-of {:compose/runs-dir "/tmp/lo01/runs/"})))
+    (is (= "/tmp/lo01" (state-dir-of {:compose/runs-dir "/tmp/lo01"})) "the legacy key as the state root")
+    (is (= "/tmp/a" (state-dir-of {:compose/state-dir "/tmp/a" :compose/runs-dir "/tmp/b"}))
+        ":compose/state-dir wins")
+    (is (= "/tmp/lo01/runs/x/payment/fun-payment/reports"
+           (str (hive-compose.boundary.runs/runs-dir (state-dir-of {:compose/runs-dir "/tmp/lo01/runs"}))
+                "/x/payment/fun-payment/reports")))))
+
+(deftest adopt-dry-run-through-the-tool-changes-no-state
+  ;; friction 20261129003439-7de7b951
+  (let [dir (temp-dir)
+        engine (stub/engine {"blog" ["ghost" "mysql"]})
+        a (sut/make-addon (assoc (config dir engine) :compose/swarm? false :compose/adopt? false))]
+    (addon/initialize! a {})
+    (try
+      (stub/run-outside! engine "blog" #{"ghost"})
+      (let [{:keys [error? body]} (call a {"command" "adopt" "dry_run" true})]
+        (is (not error?) (pr-str body))
+        (is (true? (:dry-run body)))
+        (is (= [] (:adopted body)) "nothing was adopted")
+        (is (= ["blog"] (mapv :id (:would-adopt body))))
+        (is (= ["ghost" "mysql"] (:services (first (:would-adopt body))))))
+      (is (= [] (get-in (call a {"command" "who"}) [:body :sections])) "no section was created")
+      (is (not (.exists (io/file dir "state.edn"))) "the state file was not written")
+      (is (= ["blog"] (:adopted (:body (call a {"command" "adopt"})))) "a real adopt still adopts")
+      (finally (addon/shutdown! a)))))
+
 (deftest claim-through-the-tool-renews-by-preset-id-and-takes-a-wave-ttl
   (let [dir (temp-dir)
         engine (stub/engine {"api" ["api" "db"]})
@@ -272,6 +311,66 @@
           (is (= #{"escala-dev"} (set (keys (get-in (:ctx @(:state a)) [:settings :compose/profiles]))))
               "B's profile is in the running settings and A's is gone"))
         (finally (addon/shutdown! a))))))
+
+(deftest reload-rereads-the-host-config-file-from-disk
+  ;; friction 20261123121830-71404302: the host's cached config hid an edit
+  ;; of config.edn until `project config reload` ran first
+  (let [dir (temp-dir)
+        host-file (io/file dir "config.edn")
+        stale-host {:compose/profiles [{:profile/id "api" :profile/dir "/w/shop"}]}
+        _ (spit host-file (pr-str {:addons {"hive.compose" stale-host}}))
+        a (sut/make-addon (assoc (config dir (stub/engine {}))
+                                 :compose/profiles nil
+                                 :compose/host-config-file (str host-file)
+                                 ;; the host's in-memory copy, never refreshed here
+                                 :compose/host-declared-config (constantly stale-host)))]
+    (is (:success? (addon/initialize! a stale-host)))
+    (try
+      (let [same (:body (call a {"command" "reload"}))]
+        (is (= ["api"] (:profiles same)))
+        (is (= "host-config-file" (:source same)))
+        (is (string? (:note same))))
+      (spit host-file (pr-str {:addons {"hive.compose" {:compose/profiles [{:profile/id "escala" :profile/dir "/w/escala"}]}}}))
+      (let [res (:body (call a {"command" "reload"}))]
+        (is (= ["escala"] (:profiles res)) "the edit on disk is what reload runs on")
+        (is (= "host-config-file" (:source res)))
+        (is (= (str host-file) (get-in res [:config-file :path])))
+        (is (true? (get-in res [:config-file :differs-from-host?]))
+            "the answer says the host's loaded copy is older than the file"))
+      (testing "an unreadable file falls back to the host's copy and says why"
+        (spit host-file "{:addons {")
+        (let [res (:body (call a {"command" "reload"}))]
+          (is (= "host-config" (:source res)))
+          (is (string? (get-in res [:config-file :error])))))
+      (finally (addon/shutdown! a)))))
+
+(deftest a-project-declares-itself-in-its-own-repository
+  ;; friction 20261123121835-70285201: the declaration lived only in the
+  ;; host config.edn, outside every repo
+  (let [dir (temp-dir)
+        repo (io/file dir "funeraria")
+        _ (.mkdirs repo)
+        _ (spit (io/file repo ".hive-compose.edn")
+                (pr-str {:compose/projects [{:project/id "fun-sync" :project/dir "."}]
+                         :compose/stacks {"fun-sync" {:stack/id "fun-sync" :stack/consumers ["fun-sync"]}}}))
+        extra (io/file dir "extra.edn")
+        _ (spit extra (pr-str {:compose/projects [{:project/id "fun-pay" :project/dir (str dir "/pay")}]}))
+        a (sut/make-addon (assoc (config dir (stub/engine {}))
+                                 :compose/swarm? false
+                                 :compose/projects [{:project/id "host-one" :project/dir "/w/h"}]
+                                 :compose/include [(str repo) (str extra) (str dir "/absent")]))]
+    (is (:success? (addon/initialize! a {})))
+    (try
+      (let [s (get-in @(:state a) [:ctx :settings])]
+        (is (= #{"host-one" "fun-sync" "fun-pay"} (set (keys (:compose/projects s)))))
+        (is (= (str repo) (get-in s [:compose/projects "fun-sync" :project/dir]))
+            "a relative dir resolves against the file's directory")
+        (is (contains? (:compose/stacks s) "fun-sync")))
+      (let [res (:body (call a {"command" "reload"}))]
+        (is (= [(str dir "/absent")] (mapv :path (filter :error (:includes res))))
+            "an include that cannot be read is named, never fatal")
+        (is (= 2 (count (remove :error (:includes res))))))
+      (finally (addon/shutdown! a)))))
 
 (deftest reload-applies-project-env-and-files-to-active-sections
   (testing "an edited :project/env and :project/files reach new targets and the sections already up"

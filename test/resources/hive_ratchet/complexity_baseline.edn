@@ -10,7 +10,6 @@
   "src/hive_compose/adapter/suite_runner.clj::run-container!" {:cyclomatic 12, :nesting-depth 8}
   "src/hive_compose/addon.clj::build-ctx" {:cyclomatic 16}
   "src/hive_compose/addon.clj::tick!" {:rebinding 1}
-  "src/hive_compose/addon.clj::tool" {:body-loc 70}
   "src/hive_compose/api.clj::host-part" {:rebinding 1}
   "src/hive_compose/api.clj::route*" {:cyclomatic 11}
   "src/hive_compose/boundary/history.clj::append-rows!" {:nesting-depth 7}
@@ -18,7 +17,6 @@
   "src/hive_compose/boundary/runs.clj::file-slug" {:rebinding 1}
   "src/hive_compose/boundary/runs.clj::write-bundle!" {:arity 5}
   "src/hive_compose/pipeline/build.clj::run-build!" {:arity 5}
-  "src/hive_compose/pipeline/ops.clj::adopt!" {:body-loc 55}
   "src/hive_compose/pipeline/ops.clj::bring-up!" {:arity 6}
   "src/hive_compose/pipeline/ops.clj::effective-subject" {:body-loc 53, :cyclomatic 11}
   "src/hive_compose/pipeline/ops.clj::holder-of" {:arity 5}
@@ -26,12 +24,11 @@
   "src/hive_compose/pipeline/ops.clj::section-subject" {:cyclomatic 11}
   "src/hive_compose/pipeline/ops.clj::status" {:body-loc 52}
   "src/hive_compose/pipeline/ops.clj::targets" {:nesting-depth 7}
-  "src/hive_compose/pipeline/ownership.clj::guarded" {:arity 6, :cyclomatic 11}
+  "src/hive_compose/pipeline/ownership.clj::guarded" {:arity 6}
   "src/hive_compose/pipeline/stacks.clj::attach-extra!" {:arity 5, :nesting-depth 8}
   "src/hive_compose/pipeline/stacks.clj::claim-exclusive!" {:cyclomatic 14}
   "src/hive_compose/pipeline/stacks.clj::claim-run!" {:arity 6}
   "src/hive_compose/pipeline/stacks.clj::detach-extra!" {:nesting-depth 7}
-  "src/hive_compose/pipeline/stacks.clj::stack-up!" {:body-loc 51}
   "src/hive_compose/pipeline/stacks.clj::up-consumer!" {:arity 6}
   "src/hive_compose/pipeline/stacks.clj::up-instance!" {:arity 5}
   "src/hive_compose/pipeline/suites.clj::cell-error" {:arity 5}
