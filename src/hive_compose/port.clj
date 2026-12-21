@@ -53,6 +53,32 @@
   (-published [e profile]
     "Result<{service #{port}}>: the host ports published by the running containers of the profile's project."))
 
+(defprotocol IHostPorts
+  "Optional engine capability: the host ports services WOULD publish and who
+   holds a host port now, so a stack is refused before its up fails on a port
+   another container or process already binds (friction
+   20261127233900-75c4a678)."
+  (-host-bindings [e profile services]
+    "Result<{service [{:port n :host-ip s? :target n? :override VAR?}]}>: the host ports `services` of the profile's project publish as configured now, with the variable whose value sets each port when the compose file interpolates one (${VAR:-default}).")
+  (-listeners [e ports]
+    "Result<{port {:holder s :kind :container|:process}}>: of `ports`, those something listens on now, and who: the container publishing it, else a host process."))
+
+(defprotocol IHostPressure
+  "Optional host capability beside IHostMemory: swap and load, so admission
+   reads the host as it is now (friction 20261123131731-0efefcbd)."
+  (-pressure [h]
+    "Result<{:swap-free bytes :swap-total bytes :load1 n :cpus n}>, any key absent when unknown. Never a throw."))
+
+(defprotocol IProjectVolumes
+  "Optional engine capability: the named volumes a compose project owns,
+   and removing named volumes. Used only by stack-down for the run-scoped
+   consumer projects of a run (friction 20261123124502-22584ea8), never for
+   a shared provider."
+  (-project-volumes [e compose-project]
+    "Result<[name]>: the volumes labelled com.docker.compose.project=<compose-project>, sorted.")
+  (-remove-volumes! [e names]
+    "Result<{:removed [name]}>: remove volumes `names`."))
+
 (defprotocol IContainerAddresses
   "Optional engine capability: the addresses the running containers of a
    project hold on their networks, so the connections they open to the
@@ -81,6 +107,41 @@
     "Result<{service id}>: the id of the container of each of `services` in the
      profile's compose project, by label (no compose file is loaded). A service
      with no container is absent."))
+
+(defprotocol IImageBuilder
+  "Optional engine capability: build the images of a section's services with
+   the section's compose inputs and under its compose project name, so the
+   tags are the ones the project's containers run (card
+   20261123112858-6f2c31bc). A build creates, recreates and stops no
+   container. See `hive-compose.promote.build` for the data."
+  (-build-facts [e profile]
+    "Result<{service {:build? bool :image ref}}>: every service of the
+     profile's depends_on closure (its named services, else what its native
+     profiles enable), whether it declares `build:`, and the image reference
+     compose tags its build with (`image:`, else `<project>-<service>`).")
+  (-build! [e profile services opts]
+    "Result<{:out}>: `compose build` of `services` with the profile's dir,
+     files, project name, native profiles and env (secret references read
+     now, as for an up). `opts` {:no-cache? bool :pull? bool}. Runs under the
+     build timeout. A failing build is :compose/command-failed carrying :exit
+     and :stderr (clipped to its tail); one past the timeout :shell/timeout.")
+  (-image-ids [e refs]
+    "Result<{ref id}>: the image id (sha256:..) each of image references
+     `refs` names now. A reference naming no image is absent."))
+
+(defprotocol IRunningImages
+  "Optional engine capability: what image each running container of a
+   project was created from, so the ownership guard can tell that an `up`
+   would recreate a held service because its image was rebuilt since
+   (compose recreates a container whose image id changed, config or not).
+   With `IImageBuilder/-image-ids` it gives both sides of that comparison.
+   An engine without it: the guard cannot see a rebuilt image and says so."
+  (-running-images [e profile services]
+    "Result<{service {:id image-id :ref image-ref}}>: for each of `services`
+     with a RUNNING container in the profile's compose project (by label, no
+     compose file loaded), the image id the container was created from and
+     the image reference it was created with. A service with no running
+     container is absent."))
 
 (defprotocol ISwarm
   "The agents working beside the addon and the channel that reaches them."
@@ -279,9 +340,11 @@
      under its project name, every native profile enabled (`docker compose
      --profile * config --format json`), as JSON data with string keys, its
      `:profile/override` applied when it names one.")
-  (-image-ids [e images]
+  (-run-image-ids [e images]
     "Result<{image id}>: the local image id (sha256:..) of each of `images`
-     (`<repo>[:tag]`) the daemon holds; an absent one is left out.")
+     (`<repo>[:tag]`) the daemon holds; an absent one is left out. Named
+     apart from `IImageBuilder/-image-ids`: one namespace holds both
+     protocols, and a shared method name would rebind one to the other.")
   (-run-facts [e profile]
     "Result<{:ports {service {\"<port>[/udp]\" host-port}} :images {service
      image-id}}>: the host port docker bound to each container port, and the
@@ -296,14 +359,15 @@
      files are gone). A running container is never removed (kept :running),
      nothing is forced, no volume is touched, nothing without the label is
      selected.")
-  (-remove-volumes! [e names]
+  (-remove-run-volumes! [e names]
     "Result<{:removed [name] :kept [{:name :reason}]}>: remove exactly the
      volumes `names`, one by one, never forced: a volume still in use is
      kept with :reason :in-use, any other refusal with :reason :failed.
 
-     THE SINGLE EXCEPTION to the rule that hive-compose never removes a
-     volume (decision of Pedro, 2026-11-23, card 20261123112858-3f8b3b8e):
-     only `hive-compose.pipeline.isolated` calls it, and only with the names
+     An EXCEPTION to the rule that hive-compose never removes a volume
+     (decision of Pedro, 2026-11-23, card 20261123112858-3f8b3b8e; the other
+     is `IProjectVolumes/-remove-volumes!`, stack-down volumes=true on a stack
+     run's own consumer projects): only `hive-compose.pipeline.isolated` calls it, and only with the names
      `hive-compose.promote.isolated/removable` keeps (volumes of an isolated
      run recorded in the state, under that run's own compose project). No
      section, stack or data-lifecycle path reaches it."))

@@ -1,0 +1,25 @@
+[[{"command" "restart", "profile" "api"}
+  {:error? false,
+   :body
+   {"profile" "api",
+    "project" "shop",
+    "services" ["api" "db"],
+    "action" "restart",
+    "out" ""}}]
+ [{"command" "restart",
+   "profile" "api",
+   "recreate" true,
+   "env" {"Y" "2"}}
+  {:error? false,
+   :body
+   {"profile" "api",
+    "project" "shop",
+    "services" ["api" "db"],
+    "action" "recreate",
+    "out" ""}}]
+ [{"command" "restart", "profile" "nope"}
+  {:error? true,
+   :body
+   {"error" "unknown-profile",
+    "profile" "nope",
+    "known" ["api" "blog"]}}]]

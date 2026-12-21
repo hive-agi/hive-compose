@@ -40,8 +40,8 @@
   "A new RunId for a run of compose project `base`: its name with every char
    outside [a-z0-9] dropped, cut to 30, then `hex`."
   [base hex]
-  (let [a (str/replace (str/lower-case (str base)) #"[^a-z0-9]" "")
-        a (if (str/blank? a) "run" a)]
+  (let [kept (str/replace (str/lower-case (str base)) #"[^a-z0-9]" "")
+        a (if (str/blank? kept) "run" kept)]
     (str (subs a 0 (min 30 (count a))) hex)))
 
 (defn compose-project
@@ -62,6 +62,15 @@
 
 (defn valid-run? [run] (m/validate schema/RunId run))
 
+(defn- publish-policy
+  "{svc {container-port host-port}} of the `publish` of a ports param, the
+   ports as numbers (a key \"5432\" read as 5432)."
+  [publish]
+  (into {} (for [[s m] publish]
+             [(name s) (into {} (for [[c h] m]
+                                  [(if (number? c) (long c) (parse-long (name c)))
+                                   (if (number? h) (long h) h)]))])))
+
 (defn port-policy
   "PortPolicy of a call param: \"strip\" \"ephemeral\" \"keep\" (or the
    keywords), {\"offset\" n}, {\"publish\" {svc {\"5432\" 15432}}}, nil for
@@ -73,11 +82,7 @@
     (map? v) (let [kv (into {} (map (fn [[k x]] [(keyword (name k)) x])) v)]
                (cond
                  (contains? kv :offset) {:offset (:offset kv)}
-                 (contains? kv :publish)
-                 {:publish (into {} (for [[s m] (:publish kv)]
-                                      [(name s) (into {} (for [[c h] m]
-                                                           [(if (number? c) (long c) (parse-long (name c)))
-                                                            (if (number? h) (long h) h)]))]))}
+                 (contains? kv :publish) {:publish (publish-policy (:publish kv))}
                  :else kv))
     :else v))
 
@@ -126,9 +131,9 @@
    and `docker.io/x:t` drop the default registry, a tagless ref gets
    `:latest`, a digest ref (`x@sha256:..`) is kept whole."
   [ref]
-  (let [r (str ref)
-        r (str/replace r #"^docker\.io/(library/)?" "")
-        r (str/replace r #"^index\.docker\.io/(library/)?" "")
+  (let [r (-> (str ref)
+              (str/replace #"^docker\.io/(library/)?" "")
+              (str/replace #"^index\.docker\.io/(library/)?" ""))
         last-seg (last (str/split r #"/"))]
     (cond
       (str/includes? r "@") r
@@ -359,8 +364,8 @@
         ;; m7: compose names the CONTAINER (<project>-<service>-<n>); answer the service
         svc (some->> (re-find #"(?:container|Container) ([A-Za-z0-9_.-]+)" s) second
                      (re-find #"^(?:.*?-[a-z0-9]{3,40}-)?(.+?)(?:-\d+)?$") second)
-        port (some->> (re-find #"(?:0\.0\.0\.0|127\.0\.0\.1|\[::\]|::)?:(\d+)(?: failed|: bind)" s) second parse-long)
-        port (or port (some->> (re-find #"port (\d+)" s) second parse-long))]
+        port (or (some->> (re-find #"(?:0\.0\.0\.0|127\.0\.0\.1|\[::\]|::)?:(\d+)(?: failed|: bind)" s) second parse-long)
+                 (some->> (re-find #"port (\d+)" s) second parse-long))]
     (cond-> {:reason (cond
                        (re-find #"(?i)port is already allocated|address already in use" s) :port-in-use
                        (re-find #"(?i)is unhealthy|dependency failed to start" s) :unhealthy
@@ -381,6 +386,19 @@
 (def run-label "hive.compose.run")
 (def base-label "hive.compose.base")
 
+(defn- created-run?
+  "True when run entry `e` records `run` as an isolated run hive-compose
+   created: :isolated? true, its :run, :base-project and :compose-project =
+   <base>-<run> consistent, and no merge :conflict."
+  [run e]
+  (let [base (:base-project e)
+        cp (:compose-project e)]
+    (boolean (and e (true? (:isolated? e)) (valid-run? run) (= run (:run e))
+                  (string? base) (seq base)
+                  (= cp (compose-project base run))
+                  (not= cp base)
+                  (not (:conflict e))))))
+
 (defn removable
   "The volumes of `vols` ([{:name :labels {k v}}], what docker lists) that the
    removal of run `run` may take: ONLY when `runs` (the state's :runs)
@@ -400,11 +418,7 @@
         base (:base-project e)
         cp (:compose-project e)
         shared (set (for [k (:shared-volumes e)] (str base "_" k)))]
-    (if-not (and e (true? (:isolated? e)) (valid-run? run) (= run (:run e))
-                 (string? base) (seq base)
-                 (= cp (compose-project base run))
-                 (not= cp base)
-                 (not (:conflict e)))
+    (if-not (created-run? run e)
       []
       (vec (sort-by :name
                     (for [v vols

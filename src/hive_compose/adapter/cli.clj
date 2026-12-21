@@ -16,7 +16,8 @@
             [hive-compose.promote.isolated :as isolated]
             [hive-compose.promote.profile :as profile]
             [hive-dsl.result :as r]
-            [hive-system.shell.core :as shell]))
+            [hive-system.shell.core :as shell]
+            [hive-compose.promote.config :as config]))
 
 ;; SPDX-License-Identifier: MIT
 
@@ -91,8 +92,9 @@
   [cp]
   ["docker" "volume" "ls" "--filter" (str "label=com.docker.compose.project=" cp) "--format" "{{json .}}"])
 
-(defn volume-rm-argv
-  "`docker volume rm` of exactly one volume, never -f."
+(defn run-volume-rm-argv
+  "`docker volume rm` of exactly one volume of an isolated run, never -f.
+   (Not `volume-rm-argv`, stack-down's removal of several names.)"
   [name]
   ["docker" "volume" "rm" name])
 
@@ -366,6 +368,83 @@
                       (or (get-in vols [src "name"]) src)))
      :ports (into (sorted-set) (for [[_ m] svcs p (get m "ports") :let [n (port-of p)] :when n] n))}))
 
+(defn raw-config-argv
+  "`config --format json --no-interpolate` of `p`'s services: the compose
+   files as written, so a published port reads `${VAR:-default}`."
+  [p]
+  (-> (base-argv p) (into ["config" "--format" "json" "--no-interpolate"]) (into (:profile/services p))))
+
+(defn- port-var
+  "The variable a raw published-port value interpolates (`${VAR}`,
+   `${VAR:-3000}`, `$VAR`), nil for a literal."
+  [v]
+  (second (re-find #"^\$\{?([A-Za-z_][A-Za-z0-9_]*)" (str/trim (str v)))))
+
+(defn host-bindings
+  "{service [{:port :host-ip? :target? :override?}]} of `services` from the
+   interpolated `config --format json` document `s` and the raw one `raw`
+   (nil allowed): the host ports each publishes, with the variable that sets
+   the port when the file interpolates one. Pure."
+  [s raw services]
+  (let [doc (json/read-str s)
+        rdoc (when raw (try (json/read-str raw) (catch Exception _unparseable nil)))
+        num (fn [v] (cond (int? v) (long v)
+                          (and (string? v) (re-matches #"\d+" v)) (Long/parseLong v)
+                          :else nil))]
+    (into (sorted-map)
+          (for [svc services
+                :let [ps (get-in doc ["services" svc "ports"])
+                      rps (get-in rdoc ["services" svc "ports"])
+                      bs (vec (keep-indexed
+                               (fn [i p]
+                                 (when-let [n (num (get p "published"))]
+                                   (let [ip (get p "host_ip")
+                                         var (port-var (get (nth rps i nil) "published"))]
+                                     (cond-> {:port n}
+                                       (seq ip) (assoc :host-ip ip)
+                                       (num (get p "target")) (assoc :target (num (get p "target")))
+                                       var (assoc :override var)))))
+                               ps))]
+                :when (seq bs)]
+            [svc bs]))))
+
+(def published-argv
+  "Every running container's name and published ports."
+  ["docker" "ps" "--format" "{{.Names}}\t{{.Ports}}"])
+
+(defn published-listeners
+  "{port {:holder name :kind :container}} of `published-argv` output: the
+   host port of every `ip:port->target/proto` mapping. Pure."
+  [s]
+  (into (sorted-map)
+        (for [line (lines s)
+              :let [[nm ports] (str/split line #"\t" 2)]
+              :when (seq nm)
+              [_ p] (re-seq #":(\d+)->" (or ports ""))]
+          [(Long/parseLong p) {:holder nm :kind :container}])))
+
+(defn listening-ports
+  "#{port} of the LISTEN sockets in a /proc/net/tcp(6) `text`. Pure."
+  [text]
+  (into (sorted-set)
+        (keep (fn [line]
+                (let [[_sl local _remote st] (str/split (str/trim line) #"\s+") ;; pattern-exempt: whitespace split of a kernel table
+                      i (some-> local (str/last-index-of ":"))]
+                  (when (and i (= "0A" st))
+                    (try (Long/parseLong (subs local (inc i)) 16)
+                         (catch NumberFormatException _malformed nil))))))
+        (rest (str/split-lines (or text "")))))
+
+(defn- proc-listening
+  "#{port} something on this host listens on, from /proc/net/tcp and tcp6;
+   #{} when they cannot be read."
+  []
+  (into (sorted-set)
+        (mapcat (fn [f] (try (with-open [r (java.io.BufferedReader. (java.io.FileReader. ^String f))]
+                               (listening-ports (str/join "\n" (doall (line-seq r)))))
+                             (catch Exception _unreadable #{}))))
+        ["/proc/net/tcp" "/proc/net/tcp6"]))
+
 ;; ---------------------------------------------------------------------------
 ;; stacks: networks, labelled projects, labelled containers (IStackEngine)
 ;;
@@ -592,6 +671,16 @@
         (r/map-ok (run exec p argv timeout-ms resolved #(env/scrub declared resolved %))
                   (fn [out] {:out (clip out)}))))))
 
+(defn project-volumes-argv
+  "The named volumes compose project `cp` owns, by compose's own label."
+  [cp]
+  ["docker" "volume" "ls" "-q" "--filter" (str "label=com.docker.compose.project=" cp)])
+
+(defn volume-rm-argv
+  "Remove named volumes `names` (stack-down volumes=true, run consumers only)."
+  [names]
+  (into ["docker" "volume" "rm"] names))
+
 (defrecord CliEngine [exec resolver timeout-ms up-timeout-ms]
   port/IComposeEngine
   (-version [_]
@@ -686,6 +775,39 @@
         (r/map-ok (run exec nil (stats-argv (keys names)) timeout-ms)
                   #(service-cpu names %))))))
 
+(extend-type CliEngine
+  port/IProjectVolumes
+  (-project-volumes [{:keys [exec timeout-ms]} cp]
+    (r/map-ok (run exec nil (project-volumes-argv cp) timeout-ms) (comp vec sort lines)))
+  (-remove-volumes! [{:keys [exec timeout-ms]} names]
+    (if (empty? names)
+      (r/ok {:removed []})
+      (r/map-ok (run exec nil (volume-rm-argv names) timeout-ms) (fn [_] {:removed (vec names)})))))
+
+(extend-type CliEngine
+  port/IHostPorts
+  ;; friction 20261127233900-75c4a678: what a stack would publish, read
+  ;; interpolated (the port) and raw (the variable that sets it)
+  (-host-bindings [{:keys [exec timeout-ms]} p services]
+    (if (empty? services)
+      (r/ok {})
+      (let [q (assoc p :profile/services (vec services))
+            raw (run exec q (raw-config-argv q) timeout-ms)]
+        (parsed (run exec q (closure-argv q) timeout-ms) :compose/unparseable
+                #(host-bindings % (when (r/ok? raw) (:ok raw)) services)))))
+  ;; a port a container publishes names that container; one only a host
+  ;; process listens on is named as such
+  (-listeners [{:keys [exec timeout-ms]} ports]
+    (let [wanted (set ports)
+          published (run exec nil published-argv timeout-ms)
+          by-container (if (r/ok? published) (published-listeners (:ok published)) {})
+          host (proc-listening)]
+      (r/ok (into (sorted-map)
+                  (for [port wanted
+                        :let [c (get by-container port)]
+                        :when (or c (contains? host port))]
+                    [port (or c {:holder "a host process" :kind :process})]))))))
+
 (defn container-ids-argv
   "Every container of `p`'s compose project, running or not, by label, one
    `<id>\t<service>` line each. Loads no compose file."
@@ -736,8 +858,9 @@
   (run exec nil argv timeout-ms nil identity))
 
 (def compose-default-files
-  "The files compose reads when given no -f, in its own order."
-  ["compose.yaml" "compose.yml" "docker-compose.yaml" "docker-compose.yml"])
+  "The files compose reads when given no -f, in its own order (one list, in
+   `hive-compose.promote.config`, which the read-path preflight shares)."
+  config/compose-default-files)
 
 (defn default-file
   "The first of `compose-default-files` for which `exists?` is true, in
@@ -839,7 +962,7 @@
   port/IIsolatedRuns
   (-model [{:keys [exec timeout-ms]} p]
     (parsed (run exec p (model-argv p) timeout-ms) :compose/unparseable json/read-str))
-  (-image-ids [{:keys [exec timeout-ms]} images]
+  (-run-image-ids [{:keys [exec timeout-ms]} images]
     (if (empty? images)
       (r/ok {})
       (r/map-ok (run-argv exec (image-ls-argv) timeout-ms) #(image-ids % images))))
@@ -878,11 +1001,11 @@
                             (if (r/ok? x) (update acc :networks conj n)
                                 (update acc :kept conj {:name n :reason :failed}))))
                         gone nets))))))
-  ;; The single volume-removing call (see the port's docstring): exact names,
-  ;; one `docker volume rm` each, never -f, never a prune or a `down -v`.
-  (-remove-volumes! [{:keys [exec timeout-ms]} names]
+  ;; The isolated run's volume-removing call (see the port's docstring): exact
+  ;; names, one `docker volume rm` each, never -f, never a prune or a `down -v`.
+  (-remove-run-volumes! [{:keys [exec timeout-ms]} names]
     (r/ok (reduce (fn [acc nm]
-                    (let [res (exec (volume-rm-argv nm) {:timeout-ms timeout-ms})
+                    (let [res (exec (run-volume-rm-argv nm) {:timeout-ms timeout-ms})
                           {:keys [exit stderr]} (:ok res)]
                       (cond
                         (and (r/ok? res) (zero? exit)) (update acc :removed conj nm)
@@ -893,6 +1016,102 @@
                                                       :stderr (clip (str (or stderr (:message res))))}))))
                   {:removed [] :kept []}
                   (distinct names)))))
+
+;; ---------------------------------------------------------------------------
+;; builds (IImageBuilder): the same base argv as up/restart, so a build runs
+;; with the section's dir, files, project name and native profiles
+
+(defn build-argv
+  "`compose build` of `services` addressed at profile `p` (`base-argv`):
+   --no-cache and --pull as `opts` asks."
+  [p services {:keys [no-cache? pull?]}]
+  (-> (base-argv p)
+      (conj "build")
+      (cond-> no-cache? (conj "--no-cache"))
+      (cond-> pull? (conj "--pull"))
+      (into services)))
+
+(def images-argv
+  "Every tagged image the daemon holds, one `<repository>:<tag>\\t<id>` line
+   each. One call answers any set of references, present or not: `docker
+   image inspect` of a reference not there yet (before a first build) fails
+   the whole call."
+  ["docker" "images" "--no-trunc" "--format" "{{.Repository}}:{{.Tag}}\t{{.ID}}"])
+
+(defn normal-ref
+  "Image reference `ref` as `docker images` lists it: the tag `latest` when it
+   names none, the docker.io/library/ (or docker.io/) prefix dropped. Pure."
+  [ref]
+  (let [r (str/replace (str ref) #"^docker\.io/(library/)?" "")
+        last-part (last (str/split r #"/"))]
+    (if (str/includes? last-part ":") r (str r ":latest"))))
+
+(defn image-ids-of
+  "{ref id} of `refs` in `images-argv` output `s`; a reference naming no
+   image is absent. Pure."
+  [s refs]
+  (let [by (into {} (for [line (lines s)
+                          :let [[ref id] (str/split line #"\t" 2)]
+                          :when (and (seq id) (not (str/includes? ref "<none>")))]
+                      [ref id]))]
+    (into {} (for [ref refs :let [id (get by (normal-ref ref))] :when id] [ref id]))))
+
+(defn running-ids-argv
+  "Full ids of the running containers of `p`'s compose project, by label
+   (one-off `compose run` containers left out). Loads no compose file."
+  [p]
+  ["docker" "ps" "-q" "--no-trunc" "--filter" (str "label=com.docker.compose.project=" (profile/project p))
+   "--filter" "label=com.docker.compose.oneoff=False" "--filter" "status=running"])
+
+(defn running-images
+  "{service {:id image-id :ref image-ref}} of `services` in `docker inspect`
+   rows: the image each running container was created from (`Image`) and the
+   reference it was created with (`Config.Image`). Pure."
+  [rows services]
+  (let [wanted (set services)]
+    (into (sorted-map)
+          (for [row rows
+                :let [svc (get-in row ["Config" "Labels" "com.docker.compose.service"])
+                      id (get row "Image")]
+                :when (and (wanted svc) (true? (get-in row ["State" "Running"])) (seq id))]
+            [svc {:id id :ref (get-in row ["Config" "Image"])}]))))
+
+(defn build-facts
+  "{service {:build? bool :image ref}} of a `config --format json` document
+   of compose project `project`: whether each service declares `build:` and
+   the reference compose tags its build with (`image:`, else
+   `<project>-<service>`). Pure."
+  [s project]
+  (into (sorted-map)
+        (for [[svc m] (get (json/read-str s) "services")]
+          [svc {:build? (some? (get m "build"))
+                :image (let [i (get m "image")]
+                         (if (str/blank? i) (str project "-" svc) i))}])))
+
+(extend-type CliEngine
+  port/IImageBuilder
+  (-build-facts [{:keys [exec timeout-ms]} p]
+    (parsed (run exec p (closure-argv p) timeout-ms) :compose/unparseable
+            #(build-facts % (profile/project p))))
+  (-build! [{:keys [exec resolver build-timeout-ms timeout-ms]} p services opts]
+    ;; build args interpolate the env: its references are read now, as for an up
+    (spawn exec resolver p (build-argv p services opts) (or build-timeout-ms timeout-ms) services))
+  (-image-ids [{:keys [exec timeout-ms]} refs]
+    (if (empty? refs)
+      (r/ok {})
+      (r/map-ok (run-argv exec images-argv timeout-ms)
+                #(image-ids-of % refs))))
+
+  port/IRunningImages
+  ;; By label, like -container-ids: ps -q, then one inspect of those ids.
+  (-running-images [{:keys [exec timeout-ms]} p services]
+    (if (empty? services)
+      (r/ok {})
+      (r/let-ok [ids (r/map-ok (run-argv exec (running-ids-argv p) timeout-ms) lines)]
+        (if (empty? ids)
+          (r/ok {})
+          (parsed (run-argv exec (inspect-argv ids) timeout-ms) :compose/unparseable
+                  #(running-images (parse-json-rows %) services)))))))
 
 (defn stack-dir
   "Where stack overrides are written: `stacks/` beside the state file, else
@@ -906,6 +1125,7 @@
   "CliEngine. `opts`: :exec (default hive-system `shell.core/exec!`),
    :compose/resolver ({scheme ISecretBackend}, default the `pass` one over
    that exec), :compose/timeout-ms, :compose/up-timeout-ms,
+   :compose/build-timeout-ms,
    :compose/stack-dir (where stack overrides go, default `stack-dir`)."
   [opts]
   (let [exec (or (:exec opts) shell/exec!)]
@@ -913,4 +1133,6 @@
                      :resolver (or (:compose/resolver opts) (secrets/make-resolver {:exec exec}))
                      :timeout-ms (or (:compose/timeout-ms opts) 60000)
                      :up-timeout-ms (or (:compose/up-timeout-ms opts) 600000)
+                     ;; a build may take many minutes (default 30)
+                     :build-timeout-ms (or (:compose/build-timeout-ms opts) 1800000)
                      :override-dir (or (:compose/stack-dir opts) (stack-dir opts))})))

@@ -1,0 +1,11 @@
+[[{"command" "programs"}
+  {:error? false,
+   :body
+   [{"project" "shop",
+     "id" "repl",
+     "dir" "/w/shop/api",
+     "with" ["api"],
+     "running?" false,
+     "kind" "deps",
+     "command" ["clojure" "-M:nrepl"],
+     "nrepl-port" 7999}]}]]

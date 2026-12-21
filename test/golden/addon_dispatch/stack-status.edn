@@ -1,0 +1,42 @@
+[[{"command" "stack-status"}
+  {:error? false,
+   :body
+   {"stacks"
+    [{"run" "shoprun1",
+      "stack" "shop",
+      "status" "up",
+      "started-at" 1795367920000,
+      "idle-seconds" 0,
+      "networks" ["hive-shoprun1-shop"],
+      "instances"
+      {"kafka/kafka"
+       {"compose-project" "kafka",
+        "shared?" true,
+        "services" {"kafka" {"state" "running", "health" "healthy"}}}},
+      "consumers"
+      {"shop"
+       {"compose-project" "shop-shoprun1",
+        "services"
+        {"api" {"state" "running", "health" "healthy"},
+         "db" {"state" "running", "health" "healthy"}}}}}]}}]
+ [{"command" "stack-status", "run" "shoprun1"}
+  {:error? false,
+   :body
+   {"stacks"
+    [{"run" "shoprun1",
+      "stack" "shop",
+      "status" "up",
+      "started-at" 1795367920000,
+      "idle-seconds" 0,
+      "networks" ["hive-shoprun1-shop"],
+      "instances"
+      {"kafka/kafka"
+       {"compose-project" "kafka",
+        "shared?" true,
+        "services" {"kafka" {"state" "running", "health" "healthy"}}}},
+      "consumers"
+      {"shop"
+       {"compose-project" "shop-shoprun1",
+        "services"
+        {"api" {"state" "running", "health" "healthy"},
+         "db" {"state" "running", "health" "healthy"}}}}}]}}]]

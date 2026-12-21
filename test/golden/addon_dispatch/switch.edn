@@ -1,0 +1,19 @@
+[[{"command" "switch", "profile" "blog"}
+  {:error? false,
+   :body
+   {"profile" "blog",
+    "project" "blog",
+    "services" ["ghost"],
+    "out" "",
+    "released"
+    [{"id" "api",
+      "project" "shop",
+      "action" "stop",
+      "services" ["api" "db"],
+      "ok?" true}]}}]
+ [{"command" "switch", "profile" "nope"}
+  {:error? true,
+   :body
+   {"error" "unknown-profile",
+    "profile" "nope",
+    "known" ["api" "blog"]}}]]

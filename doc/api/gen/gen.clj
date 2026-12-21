@@ -42,6 +42,9 @@
               :command-params (into (sorted-map)
                                     (map (fn [[c ps]] [c (vec (sort ps))]))
                                     @(requiring-resolve 'hive-compose.addon/command-params))
+              ;; {key source} every command accepts besides its own (api/host-params)
+              :host-params @(requiring-resolve 'hive-compose.api/host-params)
+              :host-params-line ((requiring-resolve 'hive-compose.api/host-params-line))
               ;; every category the source answers: the ErrorCategory enum
               :categories (vec ((requiring-resolve 'hive-compose.api/source-categories) "../../../src"))}))
     ;; How the MCP tool's data.json write-str renders keywords, sets and

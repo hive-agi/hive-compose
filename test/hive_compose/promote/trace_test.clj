@@ -10,6 +10,7 @@
             [clojure.test.check.clojure-test :refer [defspec]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
+            [hive-compose.promote.fixture-evidence :as fx]
             [hive-compose.promote.trace :as trace]))
 
 ;; SPDX-License-Identifier: MIT
@@ -163,7 +164,7 @@
             :span/duration-ms 570.0
             :span/status :error
             :span/status-message "duplicate key value violates unique constraint"}
-           (dissoc insert :span/attrs :span/start-ns)))
+           (dissoc insert :span/attrs :span/own-attrs :span/start-ns)))
     (is (= 1795367923690529920 (:span/start-ns insert)) "the exact start kept for ordering")
     (is (= {"service.name" "orders-api" "hive.run.id" "run-42" "test.id" "checkout \"pays\""
             "db.system" "postgresql" "retry" false "cost" 0.5}
@@ -177,6 +178,33 @@
   (testing "the v2 envelope {trace {resourceSpans}} reads the same"
     (is (= (trace/trace-result checkout-id (fixture "trace-checkout.json"))
            (trace/trace-result checkout-id (fixture "trace-checkout-v2.json"))))))
+
+(deftest attribution-fields-do-not-inherit-from-resource-context
+  (let [otlp-attrs (fn [attrs]
+                     (mapv (fn [[k v]] {"key" k "value" {"stringValue" v}}) attrs))
+        attributes {"hive.run.id" "run1" "test.id" "case-a" "hive.operation" "op/create"
+                    "hive.artifact.revision" "7" "hive.request.id" "req/one"}
+        body (fn [resource owned]
+               {"resourceSpans" [{"resource" {"attributes" (otlp-attrs resource)}
+                                  "scopeSpans" [{"spans" [{"spanId" "0000000000000001"
+                                                            "attributes" (otlp-attrs owned)}]}]}]})
+        decoded (fn [resource owned]
+                  (trace/trace-result "trace" (body resource owned)))
+        joined (fn [decoded] (fx/trace-joins [decoded] {:run "run1" :test-ids ["case-a"]}))]
+    (doseq [field (keys attributes)]
+      (let [t (decoded (select-keys attributes [field]) (dissoc attributes field))
+            [span] (:trace/spans t)
+            [row] (joined t)]
+        (is (= (get attributes field) (get-in span [:span/attrs field])) field)
+        (is (not (contains? (:span/own-attrs span) field)) field)
+        (is (or (nil? row)
+                (false? (:join/attributed? row))
+                (and (= "hive.request.id" field) (nil? (:join/request row)))) field)))
+    (let [[row] (joined (decoded {"hive.run.id" "foreign"
+                                  "hive.request.id" "req/resource"}
+                                 attributes))]
+      (is (true? (:join/attributed? row)))
+      (is (= :req/one (:join/request row))))))
 
 (deftest any-value-reads-every-otlp-type
   (is (= "x" (trace/any-value {"stringValue" "x"})))

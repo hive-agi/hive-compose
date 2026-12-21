@@ -1,0 +1,14 @@
+[[{"command" "touch", "profile" "api"}
+  {:error? false, :body {"profile" "api", "last-touch" 1795367920000}}]
+ [{"command" "touch"}
+  {:error? false,
+   :body {"touched" ["api"], "last-touch" 1795367920000}}]
+ [{"command" "touch", "project" "shop"}
+  {:error? false,
+   :body {"touched" ["api"], "last-touch" 1795367920000}}]
+ [{"command" "touch", "profile" "nope"}
+  {:error? true,
+   :body
+   {"error" "unknown-profile",
+    "profile" "nope",
+    "known" ["api" "blog"]}}]]

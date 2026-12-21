@@ -1,0 +1,12 @@
+[[{"command" "reload"}
+  {:error? false,
+   :body
+   {"source" "config-source",
+    "profiles" ["api" "blog"],
+    "projects" ["kafka" "shop"],
+    "changed" {},
+    "sections" {"rebased" []},
+    "not-reloaded"
+    ["env and files of running containers: they apply when the containers are recreated (up after the change, restart recreate=true)"],
+    "note"
+    "the declared config matches what was running; nothing changed"}}]]

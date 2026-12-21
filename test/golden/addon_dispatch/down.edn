@@ -1,0 +1,15 @@
+[[{"command" "down", "profile" "api"}
+  {:error? false,
+   :body
+   {"id" "api",
+    "project" "shop",
+    "action" "down",
+    "services" ["api" "db"],
+    "ok?" true,
+    "out" ""}}]
+ [{"command" "down", "profile" "nope"}
+  {:error? true,
+   :body
+   {"error" "unknown-profile",
+    "profile" "nope",
+    "known" ["api" "blog"]}}]]

@@ -1,0 +1,1 @@
+[[{"command" "adopt"} {:error? false, :body {"adopted" ["blog"]}}]]

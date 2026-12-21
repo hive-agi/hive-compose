@@ -1,0 +1,31 @@
+[[{"command" "status"}
+  {:error? false,
+   :body
+   {"ok?" true,
+    "config"
+    {"kafka" {"compose-project" "kafka", "ok?" true},
+     "shop" {"compose-project" "shop", "ok?" true}},
+    "current" "api",
+    "projects" ["kafka" "shop"],
+    "profiles"
+    [{"activity" ["nrepl"],
+      "services" ["api" "db"],
+      "idle-action" "stop",
+      "project" "shop",
+      "id" "api",
+      "active?" true,
+      "files" [],
+      "ttl-minutes" 60,
+      "call-env-keys" [],
+      "reap-in-seconds" 3600,
+      "dir" "/w/shop",
+      "env-keys" [],
+      "idle-seconds" 0,
+      "env-src" {}}
+     {"id" "blog",
+      "project" "blog",
+      "active?" false,
+      "ttl-minutes" 60,
+      "idle-action" "stop",
+      "activity" ["nrepl"]}],
+    "last-pass" nil}}]]

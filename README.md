@@ -23,6 +23,19 @@ profiles (`config --services`, `config --profiles`) and reports what runs
    :project/ttl-minutes 45}]}                                            ; optional
 ```
 
+A project can also declare itself in its own repository: list the
+repository (or a file) under `:compose/include`, and hive-compose reads
+`<dir>/.hive-compose.edn` there at init and on every `compose reload`.
+Its `:compose/projects`, `:compose/profiles`, `:compose/stacks` and
+`:compose/suites` are added by id (the host config wins on an id both
+name), and a relative `:project/dir` resolves against the file's
+directory. An include that cannot be read is named under `includes` in the
+reload answer.
+
+```clojure
+{:compose/include ["~/PP/funeraria"]}          ; reads ~/PP/funeraria/.hive-compose.edn
+```
+
 ## Use: name a target
 
 ```
@@ -140,6 +153,7 @@ program whose env cannot be read is reported and not started.
 | `up target=… \| profile=…` | start a section alongside whatever runs |
 | `switch target=…` | make it current; stop what only the previous section needed |
 | `down` / `stop` | remove / stop a section's containers, sparing services other active sections need |
+| `build target=… [services=a,b] [no_cache] [pull]` | build the section's images under its compose project name (see Build) |
 | `touch` | reset a section's idle clock (`ps` and `logs` touch too) |
 | `ps` / `logs tail=N` | inspect |
 | `status` | active sections, idle time, seconds until reaped |
@@ -151,9 +165,75 @@ program whose env cannot be read is reported and not started.
 | `release target=… [stop=true]` | give the claim up; with none left the section is orphaned, or stopped now with `stop` |
 | `who` | per section: claims, what is using it, when it is reaped; per agent: the sections it works in |
 | `nrepl path=…` | which shared nREPL drives that file or directory (no path: every route) |
+| `test suites=… projects=…` | run the suite x project matrix; the answer starts with `plan {projects suites cells services}`. Neither `suites` nor `projects`: refused unless `all=true` (`dry_run=true` plans it anyway) |
+
+**Strict params.** Every command refuses a param it does not take, before
+anything runs, over MCP and the HTTP API alike: `invalid-param` with
+`unknown`, `valid` (the command's params, from `command-params`) and
+`did-you-mean` (`suite` -> `suites`, `project` -> `projects`). A null value is
+no param. The keys the MCP host or a hive caller adds are always accepted
+(`hive-compose.api/host-params`, which also says where each comes from;
+the line below is checked against it by `strict-params-test`):
+
+<!-- host-params -->
+command, agent_id, directory, async, async-timeout-ms, timeout_ms, compact, project_id, project-id, tool, depends_on, id, entity_id, _meta and any key starting with _
+<!-- /host-params -->
+
+Rollout switch: `:compose/strict-params :warn` runs such a call and answers
+with `:warnings [{:unknown [..] :did-you-mean {..}}]` instead (default
+`:refuse`). `test` with an unknown key and no selection is refused in both
+modes. A `test` matrix that started no cell (an error
+before the first one) takes down the stack it started, unless `keep_up`,
+another agent's claim, or a reused `run=`.
 
 Hooks for other addons: `:compose/touch!`, `:compose/status`, `:compose/tick!`,
 `:compose/claim!`, `:compose/release!`, `:compose/nrepl-for`, `:compose/who`.
+
+## Build: images under the section's compose project
+
+`docker compose build` run by hand in a checkout tags `<checkout-dir>-<svc>`,
+which the shared project never runs. `build` builds with the section's
+effective compose inputs (the dir, files and env an `up` of it runs with; a
+target held by a live section runs from that section's checkout) and under its
+compose project name, so the tag is the one its containers use
+(`<project>-<svc>`, or the service's `image:`):
+
+```
+compose build target=dc/sisf-payment              # every service of the closure that declares build:
+compose build profile=flow-payment services=sisf-payment no_cache=true pull=true
+```
+
+The answer lists `built [{service image id}]` (ids read after the build),
+`changed` (the services whose image id the build replaced; a fully cached
+build changes none), `project`, `dir` and `duration-ms`.
+
+A build creates, recreates and stops no container itself. But `docker compose
+up` recreates a running container whose image id changed, config or not: the
+NEXT `up` (also a claim start or a reaper re-up) of any section holding a
+rebuilt service recreates it with the new image. `running-old-image
+[{section agents services}]` names those sections and the agents owning them.
+The ownership guard sees it: an `up`/`switch`/claim start by a section that is
+not the only holder of a rebuilt service is refused with
+`held-by-another-section` (reason `image-changed`, both ids) unless
+`allow_shared=true`; the sole holder's own `up` goes through. An engine that
+cannot read image ids says so under `image-check`. A live isolated run that
+pinned the old image id refuses new joins with `image-changed`, and an
+isolated run's own section never builds (`invalid-param`).
+
+A secret (`{"pass": ..}`) in the env is read when the build runs; one
+interpolated into a build `args:` entry stays in the image's history
+(`docker history`), so keep secrets out of build args. A build reaches the
+network with or without `pull=true`: a missing base image is pulled and `RUN`
+steps fetch what they fetch; `pull=true` only refreshes base images that are
+already there. A named service outside the
+section is `unknown-names`, one without `build:` `invalid-param`; nothing to
+build is an ok answer saying so. Builds of one compose project run one at a
+time (a second call answers `build-busy`); each runs under
+`:compose/build-timeout-ms` (default 30 minutes); `status` lists the builds
+still running (under `builds`). A secret that cannot be read answers
+`secret-unresolved` as is. A failed build is
+`build-failed` (HTTP 502) with the failing service and the last 30 lines of
+the build output.
 
 ## Swarm work
 
@@ -243,6 +323,135 @@ call is refused (`holders-disagree`, naming them) and `profile=<id>` picks one.
 checkout under test). An `allow_shared` answer says per shared service whether
 the engine `recreated`, `kept`, `created` it or left it `absent`.
 
+## Stacks, suites and why
+
+Sections run one compose project's `depends_on` closure. A **stack** works
+one level higher. Projects declare which **capabilities** they provide and
+need, and one call brings up every dependency across compose projects.
+**Suites** test that stack, and when a test fails, **why** gives the reason
+from telemetry.
+
+### Capabilities and stacks
+
+```clojure
+{:compose/projects
+ {"kafka"   {:project/dir "~/w/kafka"
+             :project/provides {"kafka" {:service "kafka" :version "3.9"
+                                         :env {"KAFKA_BOOTSTRAP" "kafka:9092"}
+                                         :tenancy {:env "TOPIC_PREFIX" :scope :run}}}}
+  "otel"    {:project/dir "<hive-compose>/resources/hive-compose/otel"
+             :project/provides {"otel" {:service "otel" :version "0.41.1"}}}
+  "orders"  {:project/dir "~/w/orders"
+             :project/needs {"kafka" {:version "^3"} "otel" {}}}
+  "billing" {:project/dir "~/w/billing"
+             :project/needs {"kafka" {:version "^3"} "otel" {}}}
+  "audit"   {:project/dir "~/w/billing"
+             :project/needs {"kafka" {:version "^3" :share? false} "otel" {}}}}
+ :compose/stacks {"shop" {:stack/id "shop" :stack/consumers ["orders" "billing" "audit"]}}}
+```
+
+- **Union sharing.** A pure resolver (`promote.capability`) maps every need
+  to a provider. Compatible version ranges of several consumers share one
+  instance, which runs under the provider's own compose project, the same
+  container a section `up` of that project runs. Here `orders` and `billing`
+  get one Kafka.
+- **Opt-out.** `:share? false` gives a consumer its own private instance,
+  `-p <provider>-<consumer>-<run>`, which nobody else sees. Here `audit` gets
+  its own Kafka.
+- **Wiring.** Every consumer joins only its own view network,
+  `hive-<run>-<consumer>`. The instances it binds join that network under
+  their service names, so a provider's `:env` (`kafka:9092`) is right as
+  written. Each consumer receives:
+  - the providers' env;
+  - `HIVE_RUN_ID`;
+  - the OTLP variables;
+  - a tenancy prefix, so consumers of a shared broker do not cross-talk.
+    By default it is per consumer, `<run>.<consumer>.`. With
+    `:tenancy {:scope :run}`, every consumer of the run gets `<run>.`, which
+    a producer and a consumer of one topic need.
+- **Telemetry by need.** hive-compose ships the `otel` compose fragment
+  (`resources/hive-compose/otel`, grafana/otel-lgtm). Configure it as a
+  project that provides `otel`, as above. A consumer, or the stack itself
+  through `:stack/needs`, that needs `otel` gets `OTEL_EXPORTER_OTLP_ENDPOINT`
+  pointing at the `otel` alias on its view network, `OTEL_SERVICE_NAME`, and
+  `OTEL_RESOURCE_ATTRIBUTES` carrying `hive.run.id`. A consumer that needs
+  no `otel` gets no endpoint that nobody answers. A consumer whose SDK
+  speaks OTLP/HTTP sets the endpoint and protocol pair in its own env,
+  which replaces the injected gRPC pair as one unit.
+- **Runs.** A run is recorded before anything starts, and its containers
+  and networks carry the labels `hive.run`, `hive.stack`, `hive.instance`
+  and `hive.consumer`. Instances come up in dependency order: each is
+  `up --wait`ed, and its dependents start only once it is healthy.
+  `stack-down` releases a shared instance only when no other live run or
+  active section still needs it (a refcount), and never removes volumes.
+
+The stack ops are `hive-compose.pipeline.stacks/stack-up!`, `stack-down!`,
+`stack-status` and `plan` (a terraform-plan style diff: what is shared,
+private, already running). Agents claim a run with `target=stack:<run>`, and
+the reaper treats runs as it treats sections.
+
+### Suites
+
+A suite is a test runner in any language: a container `:suite/image`, or a
+host `:suite/command`. hive-compose never ships code into it. The contract is
+protocols only:
+- in: env vars, `TRACEPARENT` and `BAGGAGE` (`test.id=<suite>/<project>`),
+  OTLP;
+- out: JUnit XML or TAP in its reports directory, and its exit code.
+
+```clojure
+:compose/suites {"orders-suite" {:suite/image "acme/orders-suite:1"
+                                 :suite/projects ["orders"]
+                                 :suite/env {"ORDERS_URL" "http://orders:8080"}
+                                 :suite/report-format :junit}}
+```
+
+`compose test suites=X,Y projects=A,B` works in four steps:
+1. It expands the suite x project matrix.
+2. It brings up the minimal union stack the cells need. Given `run=<id>`, it
+   reuses a live run instead.
+3. It runs every cell, each correlated by run id and test id.
+4. It folds the reports into one summary per cell, case and project.
+
+### why
+
+(hc-10, branch `feat/hc10-why`, lands with it.) `compose why test=<case>`
+explains a failed case in one call. The bundle it
+answers holds:
+- the case and its cell;
+- the traces that carry its `test.id`, read from Tempo through the
+  `ITraceQuery` port;
+- the failing span with its service and status message, plus the span path
+  from the root;
+- the container log lines from the case's time window;
+- the run's plan.
+
+The failing span is the deepest error span that carries a message. otelhttp
+blanks the message of a 5xx server span, so a service records the cause on
+a child span (`orders validate: sku boom rejected`). Failed stacks stay up
+for inspection, and the reaper TTL still applies.
+
+### Why this shape
+
+- **Capabilities, not service names.** Projects never name each other's
+  containers, so a provider can be swapped, versioned or made private
+  without touching its consumers.
+- **Isolation through compose.** A shared instance runs under its
+  provider's project name and a private one under a per-run project, with
+  one network per consumer. Docker DNS is then never ambiguous, and nothing
+  new has to be built.
+- **Protocols over SDKs.** Env vars, health checks, OTLP, W3C trace context
+  and JUnit/TAP are understood by every language and every runner. That
+  makes the e2e polyglot, as the Go and Node fixtures show.
+
+The proof is `test/hive_compose/stack_e2e_test.clj` (`clojure -M:integration`)
+over the fixtures in `test/resources/e2e`. It shows:
+- A (Go `orders`) and B (Node `billing`) share one Kafka;
+- C (a second `billing`) opts out and gets a private Kafka, and never sees
+  A's orders;
+- otel is wired to all three;
+- the stack goes down without leaving a network behind.
+
 ## Safety
 
 - Only sections the addon started or adopted are ever reaped. Adoption covers
@@ -321,7 +530,8 @@ optional, and a config without them runs uncapped as before.
 `:compose/timeout-ms` (60000), `:compose/up-timeout-ms` (600000),
 `:compose/adopt?` (true), `:compose/programs?` (true), `:compose/log-dir`,
 `:compose/stop-grace-ms` (5000, before a program's group is killed),
-`:compose/program-grace-ms` (3000, how long a started program is watched; one
+`:compose/strict-params` (`:refuse`; `:warn` answers unknown params with
+`:warnings` instead), `:compose/program-grace-ms` (3000, how long a started program is watched; one
 that exits within it is reported `:status :exited` with `:exit-code`,
 `:log-tail` and `:advice`, and is not held; `status` reports a held program
 that died since the same way),

@@ -1,0 +1,23 @@
+[[{"command" "stack-up",
+   "stack" "shop",
+   "run" "shoprun1",
+   "wait" "false"}
+  {:error? false,
+   :body
+   {"run" "shoprun1",
+    "stack" "shop",
+    "instances"
+    [{"id" "kafka/kafka",
+      "compose-project" "kafka",
+      "shared?" true,
+      "services" ["kafka"],
+      "networks" ["hive-shoprun1-shop"]}],
+    "consumers"
+    [{"consumer" "shop",
+      "network" "hive-shoprun1-shop",
+      "compose-project" "shop-shoprun1",
+      "services" ["api" "db"]}],
+    "networks" ["hive-shoprun1-shop"]}}]
+ [{"command" "stack-up", "stack" "nope", "run" "nope1"}
+  {:error? true,
+   :body {"error" "unknown-stack", "stack" "nope", "known" ["shop"]}}]]

@@ -1,0 +1,29 @@
+[[{"command" "why", "test" "nope"}
+  {:error? true,
+   :body
+   {"error" "unknown-test",
+    "test" "nope",
+    "known" ["smoke/shop/smoke/c.bad0"],
+    "hint"
+    "test=<case id> or <suite>/<project>/<case id>; run=<run> narrows"}}]
+ [{"command" "why", "test" "smoke/shop/c.bad0", "run" "ci001"}
+  {:error? false,
+   :body
+   {"test-id" "c.bad0",
+    "run" "ci001",
+    "summary" "c.bad0 failed: x",
+    "case"
+    {"id" "smoke/c.bad0",
+     "name" "bad0",
+     "classname" "c",
+     "status" "failed",
+     "message" "x",
+     "time-s" nil},
+    "files"
+    {"md" "<dir>/runs/ci001/why/smoke_c.bad0.md",
+     "edn" "<dir>/runs/ci001/why/smoke_c.bad0.edn"},
+    "span-path" [],
+    "log-anchor"
+    {"anchored?" false,
+     "reason"
+     "the case message carries no id or code a log could repeat: the extract is the case window"}}}]]

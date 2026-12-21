@@ -39,7 +39,10 @@ paths:
     post:
       operationId: help
       summary: this list
-      description: this list
+      description: 'this list. Every command refuses a param it does not take (did-you-mean names the nearest; :compose/strict-params
+        :warn answers with :warnings instead) and accepts the host keys: command, agent_id, directory, async, async-timeout-ms,
+        timeout_ms, compact, project_id, project-id, tool, depends_on, id, entity_id, _meta and any key starting
+        with _'
       tags:
       - sections
       x-hive-call-op: help
@@ -120,8 +123,12 @@ paths:
   /v1/targets:
     post:
       operationId: targets
-      summary: 'what each configured project offers as a target: services and native profiles'
-      description: 'what each configured project offers as a target: services and native profiles'
+      summary: 'what each configured project offers as a target: services, native profiles and the generated paths
+        it declares'
+      description: 'what each configured project offers as a target: services, native profiles and the generated
+        paths it declares but lacks. project=A,B scopes the listing to those projects (default every configured
+        one); a scoped call never reads a project it was not asked about, so an unrelated registered project whose
+        files are gone cannot fail it'
       tags:
       - sections
       x-hive-call-op: targets
@@ -434,6 +441,68 @@ paths:
                   properties:
                     value:
                       $ref: '#/components/schemas/RestartResult'
+                  required:
+                  - value
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/EngineFailed'
+  /v1/build:
+    post:
+      operationId: build
+      summary: 'build a section''s images with the section''s effective compose inputs (the dir, files and env an
+        up of it runs '
+      description: 'build a section''s images with the section''s effective compose inputs (the dir, files and env
+        an up of it runs with; a target runs from the section holding its services) under its compose project name,
+        so the tags are the ones the project''s containers run (<project>-<service> or the service''s image:), never
+        <checkout-dir>-<service>. Creates, recreates and stops no container itself, but compose''s up recreates
+        a container whose image changed: the next up (also a claim start or a reaper re-up) of any section holding
+        a rebuilt service recreates it with the new image. :running-old-image names those sections with their agents
+        (only services whose image id the build changed); an up by a section that is not the only holder of such
+        a service is refused (held-by-another-section, reason image-changed) unless allow_shared; a live isolated
+        run that pinned the old id refuses new joins with image-changed. An isolated run''s section never builds.
+        Builds of one compose project run one at a time (a second call is refused with build-busy; status lists
+        running builds). target|profile; services=a,b (default every service of the section''s closure that declares
+        build:; one not in the section is unknown-names, one with no build: invalid-param); no_cache; pull. Answers
+        built [{service image id}], project, dir, duration-ms; a failed build is build-failed with the failing service
+        and the last lines of the build output'
+      tags:
+      - sections
+      x-hive-call-op: build
+      x-mcp:
+        tool: compose
+        command: build
+      x-mutates: true
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Req_build'
+      responses:
+        '200':
+          description: Result ok
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Ok'
+                - type: object
+                  properties:
+                    value:
+                      $ref: '#/components/schemas/BuildResult'
                   required:
                   - value
         '400':
@@ -831,7 +900,9 @@ paths:
     post:
       operationId: adopt
       summary: take charge of running containers no section owns
-      description: take charge of running containers no section owns
+      description: take charge of running containers no section owns (a preset taken down on purpose stays down
+        while what it shared runs for others). dry_run answers would-adopt (each section with its services) and
+        changes no state
       tags:
       - sections
       x-hive-call-op: adopt
@@ -1115,7 +1186,9 @@ paths:
       summary: 'take a stack run down: consumers, view networks, then the instances no other live run or section
         keeps (never '
       description: 'take a stack run down: consumers, view networks, then the instances no other live run or section
-        keeps (never volumes, never what ran before the run). run, or stack for every run of it'
+        keeps (never a provider''s volume, never what ran before the run); the run''s own consumer volumes are named
+        under kept-volumes, and volumes=true removes them; a run still starting is cancelled at once (cancelling
+        names it) and its stack-up takes down what it started. run, or stack for every run of it'
       tags:
       - stacks
       x-hive-call-op: stack-down
@@ -1314,18 +1387,21 @@ paths:
       description: 'run the suite x project matrix (:compose/suites): one stack for the union of what the cells
         need (or the live run named by run), each suite''s runner (a container on the projects'' view networks,
         or a host command) with HIVE_RUN_ID, TRACEPARENT and BAGGAGE test.id, JUnit/TAP read from its reports dir;
-        a summary is written to <state>/runs/<run>/summary.edn; down when every cell passed, kept up for inspection
-        when one failed (the reaper TTL still applies). suites=X,Y and projects=A,B (default all); run (default
-        test<6 hex>); keep_up (keep a passing stack up); dry_run (plan and runner specs only, nothing starts); wait
-        (default true); variants=a,b (the :suite/variants to run, each a cell <suite>@<variant>, default all; every
-        selected suite that declares variants must declare each named one, else the call is refused; a suite without
-        variants runs once). The variant env is set on the suite RUNNER only: the stack and its consumers are NOT
-        restarted or re-env''d per variant, so a variant that toggles a service''s own flag tests nothing (follow-up
-        20261123122851-6e29b6f7); skip_fails (a skipped case fails its cell). exit 0 every cell passed, 1 a test
-        failed, 2 something could not run. A cell passes only when its runner exited 0 and its report parsed: an
-        unparsable report is could-not-run; a container suite, or one that declares :suite/reports-dir or :suite/report-format,
-        must leave a report with at least one case unless :suite/report-required? false. Every case is listed with
-        id, status and time; a could-not-run cell carries :reason and, when known, :service'
+        a summary is written to <state>/runs/<run>/summary.edn; down when every cell passed or when no cell ran
+        at all (an error before the first cell), kept up for inspection when one failed (the reaper TTL still applies);
+        a reused run is never taken down. The answer starts with plan {projects, suites, cells, services (containers
+        the stack starts)}. suites=X,Y and/or projects=A,B; with neither (and no run=<live run>) the call is refused,
+        naming what it would run, unless all=true (every suite against every project); run (default test<6 hex>);
+        keep_up (keep a passing stack up); dry_run (plan and runner specs only, nothing starts); wait (default true);
+        variants=a,b (the :suite/variants to run, each a cell <suite>@<variant>, default all; every selected suite
+        that declares variants must declare each named one, else the call is refused; a suite without variants runs
+        once). The variant env is set on the suite RUNNER only: the stack and its consumers are NOT restarted or
+        re-env''d per variant, so a variant that toggles a service''s own flag tests nothing (follow-up 20261123122851-6e29b6f7);
+        skip_fails (a skipped case fails its cell). exit 0 every cell passed, 1 a test failed, 2 something could
+        not run. A cell passes only when its runner exited 0 and its report parsed: an unparsable report is could-not-run;
+        a container suite, or one that declares :suite/reports-dir or :suite/report-format, must leave a report
+        with at least one case unless :suite/report-required? false. Every case is listed with id, status and time;
+        a could-not-run cell carries :reason and, when known, :service'
       tags:
       - stacks
       x-hive-call-op: test
@@ -1450,261 +1526,8 @@ components:
             - dir
             - started-at
         profile:
-          type: object
-          properties:
-            id:
-              type: string
-              pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/@-]*$
-            dir:
-              type: string
-              minLength: 1
-            files:
-              type: array
-              items:
-                type: string
-                minLength: 1
-            project:
-              type: string
-              pattern: ^[a-z0-9][a-z0-9_-]*$
-            compose-profiles:
-              type: array
-              items:
-                type: string
-                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/@-]*$
-            services:
-              type: array
-              items:
-                type: string
-                minLength: 1
-            programs:
-              type: array
-              items:
-                type: object
-                properties:
-                  id:
-                    type: string
-                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
-                  dir:
-                    type: string
-                    minLength: 1
-                  command:
-                    anyOf:
-                    - type: string
-                      minLength: 1
-                    - type: array
-                      items:
-                        type: string
-                        minLength: 1
-                      minItems: 1
-                  kind:
-                    type: string
-                    enum:
-                    - shadow
-                    - deps
-                    - lein
-                    - bb
-                    - plain
-                  nrepl-port:
-                    type: integer
-                    minimum: 1
-                    maximum: 65535
-                  with:
-                    type: array
-                    items:
-                      type: string
-                      minLength: 1
-                  env:
-                    type: object
-                    additionalProperties:
-                      anyOf:
-                      - type: string
-                      - type: object
-                        properties:
-                          pass:
-                            type: string
-                            minLength: 1
-                        required:
-                        - pass
-                        additionalProperties: false
-                  description:
-                    type: string
-                required:
-                - id
-                - dir
-            env:
-              type: object
-              additionalProperties:
-                anyOf:
-                - type: string
-                - type: object
-                  properties:
-                    pass:
-                      type: string
-                      minLength: 1
-                  required:
-                  - pass
-                  additionalProperties: false
-            call-env:
-              type: object
-              additionalProperties:
-                anyOf:
-                - type: string
-                - type: object
-                  properties:
-                    pass:
-                      type: string
-                      minLength: 1
-                  required:
-                  - pass
-                  additionalProperties: false
-            inputs-from:
-              type: string
-              pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/@-]*$
-            wait?:
-              type: boolean
-            no-deps?:
-              type: boolean
-            ttl-minutes:
-              type: integer
-              minimum: 1
-            idle-action:
-              type: string
-              enum:
-              - stop
-              - down
-              - none
-            activity:
-              type: array
-              items:
-                type: string
-                enum:
-                - nrepl
-                - published
-                - cpu
-              uniqueItems: true
-            description:
-              type: string
-            run:
-              type: string
-              pattern: ^[a-z0-9]{3,40}\z
-            base-project:
-              type: string
-              pattern: ^[a-z0-9][a-z0-9_-]*$
-            override:
-              type: string
-              minLength: 1
-            run-shared-volumes:
-              type: array
-              items:
-                type: string
-                minLength: 1
-            run-mem-mb:
-              type: integer
-              minimum: 1
-          required:
-          - id
-          - dir
-        claims:
-          type: object
-          additionalProperties:
-            type: object
-            properties:
-              since:
-                type: integer
-              seen:
-                type: integer
-              note:
-                type: string
-              swarm?:
-                type: boolean
-              until:
-                type: integer
-            required:
-            - since
-            - seen
-        orphaned-at:
-          type: integer
-        inputs:
-          type: string
-          enum:
-          - assumed
-        usage:
-          type: object
-          properties:
-            at:
-              type: integer
-            in-use?:
-              type: boolean
-            by:
-              type: array
-              items:
-                type: object
-                properties: {}
-            sources:
-              type: array
-              items:
-                type: string
-          required:
-          - at
-          - in-use?
-          - by
-      required:
-      - id
-      - project
-      - services
-      - started-at
-      - last-touch
-      x-source: generated
-      x-malli: 'malli: hive-compose.schema/Active @ origin/staging'
-    ActiveMap:
-      type: object
-      additionalProperties:
-        type: object
-        properties:
-          id:
-            type: string
-            pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/@-]*$
-          project:
-            type: string
-          services:
-            type: array
-            items:
-              type: string
-          needs:
-            type: array
-            items:
-              type: string
-          started-at:
-            type: integer
-          last-touch:
-            type: integer
-          programs:
-            type: object
-            additionalProperties:
-              type: object
-              properties:
-                id:
-                  type: string
-                pid:
-                  type: integer
-                log:
-                  type: string
-                dir:
-                  type: string
-                started-at:
-                  type: integer
-                kind:
-                  type: string
-                nrepl-port:
-                  type: integer
-              required:
-              - id
-              - pid
-              - log
-              - dir
-              - started-at
-          profile:
-            type: object
+          allOf:
+          - type: object
             properties:
               id:
                 type: string
@@ -1730,6 +1553,8 @@ components:
                 items:
                   type: string
                   minLength: 1
+              compose?:
+                type: boolean
               programs:
                 type: array
                 items:
@@ -1858,6 +1683,265 @@ components:
             required:
             - id
             - dir
+          - {}
+        claims:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              since:
+                type: integer
+              seen:
+                type: integer
+              note:
+                type: string
+              swarm?:
+                type: boolean
+              until:
+                type: integer
+            required:
+            - since
+            - seen
+        orphaned-at:
+          type: integer
+        inputs:
+          type: string
+          enum:
+          - assumed
+        usage:
+          type: object
+          properties:
+            at:
+              type: integer
+            in-use?:
+              type: boolean
+            by:
+              type: array
+              items:
+                type: object
+                properties: {}
+            sources:
+              type: array
+              items:
+                type: string
+          required:
+          - at
+          - in-use?
+          - by
+      required:
+      - id
+      - project
+      - services
+      - started-at
+      - last-touch
+      x-source: generated
+      x-malli: 'malli: hive-compose.schema/Active @ origin/staging'
+    ActiveMap:
+      type: object
+      additionalProperties:
+        type: object
+        properties:
+          id:
+            type: string
+            pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/@-]*$
+          project:
+            type: string
+          services:
+            type: array
+            items:
+              type: string
+          needs:
+            type: array
+            items:
+              type: string
+          started-at:
+            type: integer
+          last-touch:
+            type: integer
+          programs:
+            type: object
+            additionalProperties:
+              type: object
+              properties:
+                id:
+                  type: string
+                pid:
+                  type: integer
+                log:
+                  type: string
+                dir:
+                  type: string
+                started-at:
+                  type: integer
+                kind:
+                  type: string
+                nrepl-port:
+                  type: integer
+              required:
+              - id
+              - pid
+              - log
+              - dir
+              - started-at
+          profile:
+            allOf:
+            - type: object
+              properties:
+                id:
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/@-]*$
+                dir:
+                  type: string
+                  minLength: 1
+                files:
+                  type: array
+                  items:
+                    type: string
+                    minLength: 1
+                project:
+                  type: string
+                  pattern: ^[a-z0-9][a-z0-9_-]*$
+                compose-profiles:
+                  type: array
+                  items:
+                    type: string
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/@-]*$
+                services:
+                  type: array
+                  items:
+                    type: string
+                    minLength: 1
+                compose?:
+                  type: boolean
+                programs:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                        pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
+                      dir:
+                        type: string
+                        minLength: 1
+                      command:
+                        anyOf:
+                        - type: string
+                          minLength: 1
+                        - type: array
+                          items:
+                            type: string
+                            minLength: 1
+                          minItems: 1
+                      kind:
+                        type: string
+                        enum:
+                        - shadow
+                        - deps
+                        - lein
+                        - bb
+                        - plain
+                      nrepl-port:
+                        type: integer
+                        minimum: 1
+                        maximum: 65535
+                      with:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                      env:
+                        type: object
+                        additionalProperties:
+                          anyOf:
+                          - type: string
+                          - type: object
+                            properties:
+                              pass:
+                                type: string
+                                minLength: 1
+                            required:
+                            - pass
+                            additionalProperties: false
+                      description:
+                        type: string
+                    required:
+                    - id
+                    - dir
+                env:
+                  type: object
+                  additionalProperties:
+                    anyOf:
+                    - type: string
+                    - type: object
+                      properties:
+                        pass:
+                          type: string
+                          minLength: 1
+                      required:
+                      - pass
+                      additionalProperties: false
+                call-env:
+                  type: object
+                  additionalProperties:
+                    anyOf:
+                    - type: string
+                    - type: object
+                      properties:
+                        pass:
+                          type: string
+                          minLength: 1
+                      required:
+                      - pass
+                      additionalProperties: false
+                inputs-from:
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/@-]*$
+                wait?:
+                  type: boolean
+                no-deps?:
+                  type: boolean
+                ttl-minutes:
+                  type: integer
+                  minimum: 1
+                idle-action:
+                  type: string
+                  enum:
+                  - stop
+                  - down
+                  - none
+                activity:
+                  type: array
+                  items:
+                    type: string
+                    enum:
+                    - nrepl
+                    - published
+                    - cpu
+                  uniqueItems: true
+                description:
+                  type: string
+                run:
+                  type: string
+                  pattern: ^[a-z0-9]{3,40}\z
+                base-project:
+                  type: string
+                  pattern: ^[a-z0-9][a-z0-9_-]*$
+                override:
+                  type: string
+                  minLength: 1
+                run-shared-volumes:
+                  type: array
+                  items:
+                    type: string
+                    minLength: 1
+                run-mem-mb:
+                  type: integer
+                  minimum: 1
+              required:
+              - id
+              - dir
+            - {}
           claims:
             type: object
             additionalProperties:
@@ -2116,160 +2200,164 @@ components:
       x-source: generated
       x-malli: 'malli: hive-compose.schema/Needs @ origin/staging'
     Profile:
-      type: object
-      properties:
-        id:
-          type: string
-          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/@-]*$
-        dir:
-          type: string
-          minLength: 1
-        files:
-          type: array
-          items:
-            type: string
-            minLength: 1
-        project:
-          type: string
-          pattern: ^[a-z0-9][a-z0-9_-]*$
-        compose-profiles:
-          type: array
-          items:
+      allOf:
+      - type: object
+        properties:
+          id:
             type: string
             pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/@-]*$
-        services:
-          type: array
-          items:
+          dir:
             type: string
             minLength: 1
-        programs:
-          type: array
-          items:
-            type: object
-            properties:
-              id:
-                type: string
-                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
-              dir:
-                type: string
-                minLength: 1
-              command:
-                anyOf:
-                - type: string
+          files:
+            type: array
+            items:
+              type: string
+              minLength: 1
+          project:
+            type: string
+            pattern: ^[a-z0-9][a-z0-9_-]*$
+          compose-profiles:
+            type: array
+            items:
+              type: string
+              pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/@-]*$
+          services:
+            type: array
+            items:
+              type: string
+              minLength: 1
+          compose?:
+            type: boolean
+          programs:
+            type: array
+            items:
+              type: object
+              properties:
+                id:
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
+                dir:
+                  type: string
                   minLength: 1
-                - type: array
+                command:
+                  anyOf:
+                  - type: string
+                    minLength: 1
+                  - type: array
+                    items:
+                      type: string
+                      minLength: 1
+                    minItems: 1
+                kind:
+                  type: string
+                  enum:
+                  - shadow
+                  - deps
+                  - lein
+                  - bb
+                  - plain
+                nrepl-port:
+                  type: integer
+                  minimum: 1
+                  maximum: 65535
+                with:
+                  type: array
                   items:
                     type: string
                     minLength: 1
-                  minItems: 1
-              kind:
-                type: string
-                enum:
-                - shadow
-                - deps
-                - lein
-                - bb
-                - plain
-              nrepl-port:
-                type: integer
-                minimum: 1
-                maximum: 65535
-              with:
-                type: array
-                items:
+                env:
+                  type: object
+                  additionalProperties:
+                    anyOf:
+                    - type: string
+                    - type: object
+                      properties:
+                        pass:
+                          type: string
+                          minLength: 1
+                      required:
+                      - pass
+                      additionalProperties: false
+                description:
                   type: string
-                  minLength: 1
-              env:
-                type: object
-                additionalProperties:
-                  anyOf:
-                  - type: string
-                  - type: object
-                    properties:
-                      pass:
-                        type: string
-                        minLength: 1
-                    required:
-                    - pass
-                    additionalProperties: false
-              description:
-                type: string
-            required:
-            - id
-            - dir
-        env:
-          type: object
-          additionalProperties:
-            anyOf:
-            - type: string
-            - type: object
-              properties:
-                pass:
-                  type: string
-                  minLength: 1
               required:
-              - pass
-              additionalProperties: false
-        call-env:
-          type: object
-          additionalProperties:
-            anyOf:
-            - type: string
-            - type: object
-              properties:
-                pass:
-                  type: string
-                  minLength: 1
-              required:
-              - pass
-              additionalProperties: false
-        inputs-from:
-          type: string
-          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/@-]*$
-        wait?:
-          type: boolean
-        no-deps?:
-          type: boolean
-        ttl-minutes:
-          type: integer
-          minimum: 1
-        idle-action:
-          type: string
-          enum:
-          - stop
-          - down
-          - none
-        activity:
-          type: array
-          items:
+              - id
+              - dir
+          env:
+            type: object
+            additionalProperties:
+              anyOf:
+              - type: string
+              - type: object
+                properties:
+                  pass:
+                    type: string
+                    minLength: 1
+                required:
+                - pass
+                additionalProperties: false
+          call-env:
+            type: object
+            additionalProperties:
+              anyOf:
+              - type: string
+              - type: object
+                properties:
+                  pass:
+                    type: string
+                    minLength: 1
+                required:
+                - pass
+                additionalProperties: false
+          inputs-from:
+            type: string
+            pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/@-]*$
+          wait?:
+            type: boolean
+          no-deps?:
+            type: boolean
+          ttl-minutes:
+            type: integer
+            minimum: 1
+          idle-action:
             type: string
             enum:
-            - nrepl
-            - published
-            - cpu
-          uniqueItems: true
-        description:
-          type: string
-        run:
-          type: string
-          pattern: ^[a-z0-9]{3,40}\z
-        base-project:
-          type: string
-          pattern: ^[a-z0-9][a-z0-9_-]*$
-        override:
-          type: string
-          minLength: 1
-        run-shared-volumes:
-          type: array
-          items:
+            - stop
+            - down
+            - none
+          activity:
+            type: array
+            items:
+              type: string
+              enum:
+              - nrepl
+              - published
+              - cpu
+            uniqueItems: true
+          description:
+            type: string
+          run:
+            type: string
+            pattern: ^[a-z0-9]{3,40}\z
+          base-project:
+            type: string
+            pattern: ^[a-z0-9][a-z0-9_-]*$
+          override:
             type: string
             minLength: 1
-        run-mem-mb:
-          type: integer
-          minimum: 1
-      required:
-      - id
-      - dir
+          run-shared-volumes:
+            type: array
+            items:
+              type: string
+              minLength: 1
+          run-mem-mb:
+            type: integer
+            minimum: 1
+        required:
+        - id
+        - dir
+      - {}
       x-source: generated
       x-malli: 'malli: hive-compose.schema/Profile @ origin/staging'
     ProfileId:
@@ -2333,212 +2421,257 @@ components:
       x-source: generated
       x-malli: 'malli: hive-compose.schema/Program @ origin/staging'
     Project:
-      type: object
-      properties:
-        id:
-          type: string
-          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
-        dir:
-          type: string
-          minLength: 1
-        files:
-          type: array
-          items:
+      allOf:
+      - type: object
+        properties:
+          id:
+            type: string
+            pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
+          dir:
             type: string
             minLength: 1
-        name:
-          type: string
-          pattern: ^[a-z0-9][a-z0-9_-]*$
-        programs:
-          type: array
-          items:
-            type: object
-            properties:
-              id:
-                type: string
-                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
-              dir:
-                type: string
-                minLength: 1
-              command:
-                anyOf:
-                - type: string
+          files:
+            type: array
+            items:
+              type: string
+              minLength: 1
+          name:
+            type: string
+            pattern: ^[a-z0-9][a-z0-9_-]*$
+          compose?:
+            type: boolean
+          programs:
+            type: array
+            items:
+              type: object
+              properties:
+                id:
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
+                dir:
+                  type: string
                   minLength: 1
-                - type: array
+                command:
+                  anyOf:
+                  - type: string
+                    minLength: 1
+                  - type: array
+                    items:
+                      type: string
+                      minLength: 1
+                    minItems: 1
+                kind:
+                  type: string
+                  enum:
+                  - shadow
+                  - deps
+                  - lein
+                  - bb
+                  - plain
+                nrepl-port:
+                  type: integer
+                  minimum: 1
+                  maximum: 65535
+                with:
+                  type: array
                   items:
                     type: string
                     minLength: 1
-                  minItems: 1
-              kind:
-                type: string
-                enum:
-                - shadow
-                - deps
-                - lein
-                - bb
-                - plain
-              nrepl-port:
-                type: integer
-                minimum: 1
-                maximum: 65535
-              with:
-                type: array
-                items:
+                env:
+                  type: object
+                  additionalProperties:
+                    anyOf:
+                    - type: string
+                    - type: object
+                      properties:
+                        pass:
+                          type: string
+                          minLength: 1
+                      required:
+                      - pass
+                      additionalProperties: false
+                description:
                   type: string
-                  minLength: 1
-              env:
-                type: object
-                additionalProperties:
-                  anyOf:
-                  - type: string
-                  - type: object
-                    properties:
-                      pass:
-                        type: string
-                        minLength: 1
-                    required:
-                    - pass
-                    additionalProperties: false
-              description:
-                type: string
-            required:
-            - id
-            - dir
-        env:
-          type: object
-          additionalProperties:
-            anyOf:
-            - type: string
-            - type: object
-              properties:
-                pass:
-                  type: string
-                  minLength: 1
               required:
-              - pass
-              additionalProperties: false
-        wait?:
-          type: boolean
-        ttl-minutes:
-          type: integer
-          minimum: 1
-        idle-action:
-          type: string
-          enum:
-          - stop
-          - down
-          - none
-        activity:
-          type: array
-          items:
-            type: string
-            enum:
-            - nrepl
-            - published
-            - cpu
-          uniqueItems: true
-        provides:
-          type: object
-          additionalProperties:
+              - id
+              - dir
+          env:
             type: object
-            properties:
-              service:
-                type: string
-                minLength: 1
-              version:
-                type: string
-                pattern: ^[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?\z
-              env:
-                type: object
-                additionalProperties:
-                  anyOf:
-                  - type: string
-                  - type: object
-                    properties:
-                      pass:
-                        type: string
-                        minLength: 1
-                    required:
-                    - pass
-                    additionalProperties: false
-              tenancy:
-                type: object
+            additionalProperties:
+              anyOf:
+              - type: string
+              - type: object
                 properties:
-                  env:
+                  pass:
                     type: string
                     minLength: 1
                 required:
-                - env
-              port:
-                type: integer
-                minimum: 1
-                maximum: 65535
-              resources:
-                anyOf:
-                - const: unbounded
-                - type: object
-                  properties:
-                    mem:
-                      anyOf:
-                      - type: integer
-                        minimum: 1
-                      - type: string
-                        pattern: ^[0-9]+(?:[kKmMgGtT][bB]?|[bB])?\z
-                    cpus:
-                      allOf:
-                      - type: number
-                      - type: number
-                        exclusiveMinimum: 0
-                    jvm?:
-                      type: boolean
-                  additionalProperties: false
-              description:
-                type: string
-            required:
-            - service
-        needs:
-          type: object
-          additionalProperties:
-            type: object
-            properties:
-              version:
-                type: string
-                pattern: '^(?:\*|[~^]?[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?|(?:>=|<=|>|<|=)[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?(?:
-                  +(?:>=|<=|>|<|=)[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?)*)\z'
-              share?:
-                type: boolean
-              provider:
-                type: string
-                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*\z
-              services:
-                type: array
-                items:
+                - pass
+                additionalProperties: false
+          wait?:
+            type: boolean
+          ttl-minutes:
+            type: integer
+            minimum: 1
+          idle-action:
+            type: string
+            enum:
+            - stop
+            - down
+            - none
+          activity:
+            type: array
+            items:
+              type: string
+              enum:
+              - nrepl
+              - published
+              - cpu
+            uniqueItems: true
+          generated:
+            type: array
+            items:
+              type: object
+              properties:
+                path:
                   type: string
                   minLength: 1
-              via:
-                type: string
-              resources:
-                anyOf:
-                - const: unbounded
-                - type: object
+                generator:
+                  type: string
+                  minLength: 1
+                manifest:
+                  type: string
+                  minLength: 1
+              required:
+              - path
+          provides:
+            type: object
+            additionalProperties:
+              type: object
+              properties:
+                service:
+                  type: string
+                  minLength: 1
+                version:
+                  type: string
+                  pattern: ^[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?\z
+                env:
+                  type: object
+                  additionalProperties:
+                    anyOf:
+                    - type: string
+                    - type: object
+                      properties:
+                        pass:
+                          type: string
+                          minLength: 1
+                      required:
+                      - pass
+                      additionalProperties: false
+                tenancy:
+                  type: object
                   properties:
-                    mem:
-                      anyOf:
-                      - type: integer
-                        minimum: 1
-                      - type: string
-                        pattern: ^[0-9]+(?:[kKmMgGtT][bB]?|[bB])?\z
-                    cpus:
-                      allOf:
-                      - type: number
-                      - type: number
-                        exclusiveMinimum: 0
-                    jvm?:
-                      type: boolean
-                  additionalProperties: false
-      required:
-      - id
-      - dir
+                    env:
+                      type: string
+                      minLength: 1
+                    scope:
+                      enum:
+                      - consumer
+                      - run
+                      - consumer
+                      - run
+                  required:
+                  - env
+                port:
+                  type: integer
+                  minimum: 1
+                  maximum: 65535
+                resources:
+                  anyOf:
+                  - const: unbounded
+                  - type: object
+                    properties:
+                      mem:
+                        anyOf:
+                        - type: integer
+                          minimum: 1
+                        - type: string
+                          pattern: ^[0-9]+(?:[kKmMgGtT][bB]?|[bB])?\z
+                      cpus:
+                        allOf:
+                        - type: number
+                        - type: number
+                          exclusiveMinimum: 0
+                      jvm?:
+                        type: boolean
+                    additionalProperties: false
+                description:
+                  type: string
+              required:
+              - service
+          needs:
+            type: object
+            additionalProperties:
+              type: object
+              properties:
+                version:
+                  type: string
+                  pattern: '^(?:\*|[~^]?[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?|(?:>=|<=|>|<|=)[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?(?:
+                    +(?:>=|<=|>|<|=)[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?)*)\z'
+                share?:
+                  type: boolean
+                provider:
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*\z
+                services:
+                  type: array
+                  items:
+                    type: string
+                    minLength: 1
+                via:
+                  type: string
+                resources:
+                  anyOf:
+                  - const: unbounded
+                  - type: object
+                    properties:
+                      mem:
+                        anyOf:
+                        - type: integer
+                          minimum: 1
+                        - type: string
+                          pattern: ^[0-9]+(?:[kKmMgGtT][bB]?|[bB])?\z
+                      cpus:
+                        allOf:
+                        - type: number
+                        - type: number
+                          exclusiveMinimum: 0
+                      jvm?:
+                        type: boolean
+                    additionalProperties: false
+          resources:
+            anyOf:
+            - const: unbounded
+            - type: object
+              properties:
+                mem:
+                  anyOf:
+                  - type: integer
+                    minimum: 1
+                  - type: string
+                    pattern: ^[0-9]+(?:[kKmMgGtT][bB]?|[bB])?\z
+                cpus:
+                  allOf:
+                  - type: number
+                  - type: number
+                    exclusiveMinimum: 0
+                jvm?:
+                  type: boolean
+              additionalProperties: false
+        required:
+        - id
+        - dir
+      - {}
       x-source: generated
       x-malli: 'malli: hive-compose.schema/Project @ origin/staging'
     Provide:
@@ -2569,6 +2702,12 @@ components:
             env:
               type: string
               minLength: 1
+            scope:
+              enum:
+              - consumer
+              - run
+              - consumer
+              - run
           required:
           - env
         port:
@@ -2630,6 +2769,12 @@ components:
               env:
                 type: string
                 minLength: 1
+              scope:
+                enum:
+                - consumer
+                - run
+                - consumer
+                - run
             required:
             - env
           port:
@@ -2823,221 +2968,12 @@ components:
         projects:
           type: object
           additionalProperties:
-            type: object
-            properties:
-              id:
-                type: string
-                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
-              dir:
-                type: string
-                minLength: 1
-              files:
-                type: array
-                items:
-                  type: string
-                  minLength: 1
-              name:
-                type: string
-                pattern: ^[a-z0-9][a-z0-9_-]*$
-              programs:
-                type: array
-                items:
-                  type: object
-                  properties:
-                    id:
-                      type: string
-                      pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
-                    dir:
-                      type: string
-                      minLength: 1
-                    command:
-                      anyOf:
-                      - type: string
-                        minLength: 1
-                      - type: array
-                        items:
-                          type: string
-                          minLength: 1
-                        minItems: 1
-                    kind:
-                      type: string
-                      enum:
-                      - shadow
-                      - deps
-                      - lein
-                      - bb
-                      - plain
-                    nrepl-port:
-                      type: integer
-                      minimum: 1
-                      maximum: 65535
-                    with:
-                      type: array
-                      items:
-                        type: string
-                        minLength: 1
-                    env:
-                      type: object
-                      additionalProperties:
-                        anyOf:
-                        - type: string
-                        - type: object
-                          properties:
-                            pass:
-                              type: string
-                              minLength: 1
-                          required:
-                          - pass
-                          additionalProperties: false
-                    description:
-                      type: string
-                  required:
-                  - id
-                  - dir
-              env:
-                type: object
-                additionalProperties:
-                  anyOf:
-                  - type: string
-                  - type: object
-                    properties:
-                      pass:
-                        type: string
-                        minLength: 1
-                    required:
-                    - pass
-                    additionalProperties: false
-              wait?:
-                type: boolean
-              ttl-minutes:
-                type: integer
-                minimum: 1
-              idle-action:
-                type: string
-                enum:
-                - stop
-                - down
-                - none
-              activity:
-                type: array
-                items:
-                  type: string
-                  enum:
-                  - nrepl
-                  - published
-                  - cpu
-                uniqueItems: true
-              provides:
-                type: object
-                additionalProperties:
-                  type: object
-                  properties:
-                    service:
-                      type: string
-                      minLength: 1
-                    version:
-                      type: string
-                      pattern: ^[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?\z
-                    env:
-                      type: object
-                      additionalProperties:
-                        anyOf:
-                        - type: string
-                        - type: object
-                          properties:
-                            pass:
-                              type: string
-                              minLength: 1
-                          required:
-                          - pass
-                          additionalProperties: false
-                    tenancy:
-                      type: object
-                      properties:
-                        env:
-                          type: string
-                          minLength: 1
-                      required:
-                      - env
-                    port:
-                      type: integer
-                      minimum: 1
-                      maximum: 65535
-                    resources:
-                      anyOf:
-                      - const: unbounded
-                      - type: object
-                        properties:
-                          mem:
-                            anyOf:
-                            - type: integer
-                              minimum: 1
-                            - type: string
-                              pattern: ^[0-9]+(?:[kKmMgGtT][bB]?|[bB])?\z
-                          cpus:
-                            allOf:
-                            - type: number
-                            - type: number
-                              exclusiveMinimum: 0
-                          jvm?:
-                            type: boolean
-                        additionalProperties: false
-                    description:
-                      type: string
-                  required:
-                  - service
-              needs:
-                type: object
-                additionalProperties:
-                  type: object
-                  properties:
-                    version:
-                      type: string
-                      pattern: '^(?:\*|[~^]?[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?|(?:>=|<=|>|<|=)[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?(?:
-                        +(?:>=|<=|>|<|=)[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?)*)\z'
-                    share?:
-                      type: boolean
-                    provider:
-                      type: string
-                      pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*\z
-                    services:
-                      type: array
-                      items:
-                        type: string
-                        minLength: 1
-                    via:
-                      type: string
-                    resources:
-                      anyOf:
-                      - const: unbounded
-                      - type: object
-                        properties:
-                          mem:
-                            anyOf:
-                            - type: integer
-                              minimum: 1
-                            - type: string
-                              pattern: ^[0-9]+(?:[kKmMgGtT][bB]?|[bB])?\z
-                          cpus:
-                            allOf:
-                            - type: number
-                            - type: number
-                              exclusiveMinimum: 0
-                          jvm?:
-                            type: boolean
-                        additionalProperties: false
-            required:
-            - id
-            - dir
-        profiles:
-          type: object
-          additionalProperties:
             allOf:
             - type: object
               properties:
                 id:
                   type: string
-                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/@-]*$
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
                 dir:
                   type: string
                   minLength: 1
@@ -3046,19 +2982,11 @@ components:
                   items:
                     type: string
                     minLength: 1
-                project:
+                name:
                   type: string
                   pattern: ^[a-z0-9][a-z0-9_-]*$
-                compose-profiles:
-                  type: array
-                  items:
-                    type: string
-                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/@-]*$
-                services:
-                  type: array
-                  items:
-                    type: string
-                    minLength: 1
+                compose?:
+                  type: boolean
                 programs:
                   type: array
                   items:
@@ -3127,25 +3055,7 @@ components:
                       required:
                       - pass
                       additionalProperties: false
-                call-env:
-                  type: object
-                  additionalProperties:
-                    anyOf:
-                    - type: string
-                    - type: object
-                      properties:
-                        pass:
-                          type: string
-                          minLength: 1
-                      required:
-                      - pass
-                      additionalProperties: false
-                inputs-from:
-                  type: string
-                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/@-]*$
                 wait?:
-                  type: boolean
-                no-deps?:
                   type: boolean
                 ttl-minutes:
                   type: integer
@@ -3165,28 +3075,312 @@ components:
                     - published
                     - cpu
                   uniqueItems: true
-                description:
-                  type: string
-                run:
-                  type: string
-                  pattern: ^[a-z0-9]{3,40}\z
-                base-project:
-                  type: string
-                  pattern: ^[a-z0-9][a-z0-9_-]*$
-                override:
-                  type: string
-                  minLength: 1
-                run-shared-volumes:
+                generated:
                   type: array
                   items:
-                    type: string
-                    minLength: 1
-                run-mem-mb:
-                  type: integer
-                  minimum: 1
+                    type: object
+                    properties:
+                      path:
+                        type: string
+                        minLength: 1
+                      generator:
+                        type: string
+                        minLength: 1
+                      manifest:
+                        type: string
+                        minLength: 1
+                    required:
+                    - path
+                provides:
+                  type: object
+                  additionalProperties:
+                    type: object
+                    properties:
+                      service:
+                        type: string
+                        minLength: 1
+                      version:
+                        type: string
+                        pattern: ^[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?\z
+                      env:
+                        type: object
+                        additionalProperties:
+                          anyOf:
+                          - type: string
+                          - type: object
+                            properties:
+                              pass:
+                                type: string
+                                minLength: 1
+                            required:
+                            - pass
+                            additionalProperties: false
+                      tenancy:
+                        type: object
+                        properties:
+                          env:
+                            type: string
+                            minLength: 1
+                          scope:
+                            enum:
+                            - consumer
+                            - run
+                            - consumer
+                            - run
+                        required:
+                        - env
+                      port:
+                        type: integer
+                        minimum: 1
+                        maximum: 65535
+                      resources:
+                        anyOf:
+                        - const: unbounded
+                        - type: object
+                          properties:
+                            mem:
+                              anyOf:
+                              - type: integer
+                                minimum: 1
+                              - type: string
+                                pattern: ^[0-9]+(?:[kKmMgGtT][bB]?|[bB])?\z
+                            cpus:
+                              allOf:
+                              - type: number
+                              - type: number
+                                exclusiveMinimum: 0
+                            jvm?:
+                              type: boolean
+                          additionalProperties: false
+                      description:
+                        type: string
+                    required:
+                    - service
+                needs:
+                  type: object
+                  additionalProperties:
+                    type: object
+                    properties:
+                      version:
+                        type: string
+                        pattern: '^(?:\*|[~^]?[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?|(?:>=|<=|>|<|=)[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?(?:
+                          +(?:>=|<=|>|<|=)[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.+-]+)?)*)\z'
+                      share?:
+                        type: boolean
+                      provider:
+                        type: string
+                        pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*\z
+                      services:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                      via:
+                        type: string
+                      resources:
+                        anyOf:
+                        - const: unbounded
+                        - type: object
+                          properties:
+                            mem:
+                              anyOf:
+                              - type: integer
+                                minimum: 1
+                              - type: string
+                                pattern: ^[0-9]+(?:[kKmMgGtT][bB]?|[bB])?\z
+                            cpus:
+                              allOf:
+                              - type: number
+                              - type: number
+                                exclusiveMinimum: 0
+                            jvm?:
+                              type: boolean
+                          additionalProperties: false
+                resources:
+                  anyOf:
+                  - const: unbounded
+                  - type: object
+                    properties:
+                      mem:
+                        anyOf:
+                        - type: integer
+                          minimum: 1
+                        - type: string
+                          pattern: ^[0-9]+(?:[kKmMgGtT][bB]?|[bB])?\z
+                      cpus:
+                        allOf:
+                        - type: number
+                        - type: number
+                          exclusiveMinimum: 0
+                      jvm?:
+                        type: boolean
+                    additionalProperties: false
               required:
               - id
               - dir
+            - {}
+        profiles:
+          type: object
+          additionalProperties:
+            allOf:
+            - allOf:
+              - type: object
+                properties:
+                  id:
+                    type: string
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/@-]*$
+                  dir:
+                    type: string
+                    minLength: 1
+                  files:
+                    type: array
+                    items:
+                      type: string
+                      minLength: 1
+                  project:
+                    type: string
+                    pattern: ^[a-z0-9][a-z0-9_-]*$
+                  compose-profiles:
+                    type: array
+                    items:
+                      type: string
+                      pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/@-]*$
+                  services:
+                    type: array
+                    items:
+                      type: string
+                      minLength: 1
+                  compose?:
+                    type: boolean
+                  programs:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
+                        dir:
+                          type: string
+                          minLength: 1
+                        command:
+                          anyOf:
+                          - type: string
+                            minLength: 1
+                          - type: array
+                            items:
+                              type: string
+                              minLength: 1
+                            minItems: 1
+                        kind:
+                          type: string
+                          enum:
+                          - shadow
+                          - deps
+                          - lein
+                          - bb
+                          - plain
+                        nrepl-port:
+                          type: integer
+                          minimum: 1
+                          maximum: 65535
+                        with:
+                          type: array
+                          items:
+                            type: string
+                            minLength: 1
+                        env:
+                          type: object
+                          additionalProperties:
+                            anyOf:
+                            - type: string
+                            - type: object
+                              properties:
+                                pass:
+                                  type: string
+                                  minLength: 1
+                              required:
+                              - pass
+                              additionalProperties: false
+                        description:
+                          type: string
+                      required:
+                      - id
+                      - dir
+                  env:
+                    type: object
+                    additionalProperties:
+                      anyOf:
+                      - type: string
+                      - type: object
+                        properties:
+                          pass:
+                            type: string
+                            minLength: 1
+                        required:
+                        - pass
+                        additionalProperties: false
+                  call-env:
+                    type: object
+                    additionalProperties:
+                      anyOf:
+                      - type: string
+                      - type: object
+                        properties:
+                          pass:
+                            type: string
+                            minLength: 1
+                        required:
+                        - pass
+                        additionalProperties: false
+                  inputs-from:
+                    type: string
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.+/@-]*$
+                  wait?:
+                    type: boolean
+                  no-deps?:
+                    type: boolean
+                  ttl-minutes:
+                    type: integer
+                    minimum: 1
+                  idle-action:
+                    type: string
+                    enum:
+                    - stop
+                    - down
+                    - none
+                  activity:
+                    type: array
+                    items:
+                      type: string
+                      enum:
+                      - nrepl
+                      - published
+                      - cpu
+                    uniqueItems: true
+                  description:
+                    type: string
+                  run:
+                    type: string
+                    pattern: ^[a-z0-9]{3,40}\z
+                  base-project:
+                    type: string
+                    pattern: ^[a-z0-9][a-z0-9_-]*$
+                  override:
+                    type: string
+                    minLength: 1
+                  run-shared-volumes:
+                    type: array
+                    items:
+                      type: string
+                      minLength: 1
+                  run-mem-mb:
+                    type: integer
+                    minimum: 1
+                required:
+                - id
+                - dir
+              - {}
             - {}
         tick-seconds:
           type: integer
@@ -3210,6 +3404,9 @@ components:
           type: integer
           minimum: 1000
         up-timeout-ms:
+          type: integer
+          minimum: 1000
+        build-timeout-ms:
           type: integer
           minimum: 1000
         adopt?:
@@ -3247,6 +3444,11 @@ components:
         program-grace-ms:
           type: integer
           minimum: 0
+        strict-params:
+          type: string
+          enum:
+          - refuse
+          - warn
         history-file:
           type: string
           minLength: 1
@@ -3529,6 +3731,17 @@ components:
             minimum: 1
           - type: string
             pattern: ^[0-9]+(?:[kKmMgGtT][bB]?|[bB])?\z
+        min-swap-free:
+          anyOf:
+          - type: integer
+            minimum: 1
+          - type: string
+            pattern: ^[0-9]+(?:[kKmMgGtT][bB]?|[bB])?\z
+        max-load-per-cpu:
+          allOf:
+          - type: number
+          - type: number
+            exclusiveMinimum: 0
         run-volumes-grace-minutes:
           type: integer
           minimum: 1
@@ -3902,15 +4115,21 @@ components:
           description: '[faults] {type, attributes, stream, toxicity, name}: type latency|timeout|bandwidth|reset_peer|slow_close|limit_data|slicer'
         agent:
           type: string
-          description: '[claim|release] the agent claiming; defaults to the caller''s agent_id'
+          description: '[claim|release] the agent claiming; defaults to the caller''s agent_id. [down] with run=<id>
+            volumes=true: the caller, whose own claims on the run do not block'
         skip_fails:
           type: boolean
           description: '[test] a skipped case fails its cell (the case stays skipped in the report); default each
             suite''s :suite/skip-fails?, else false'
+        services:
+          type: string
+          description: '[build] the services to build, a,b (default every service of the section''s closure that
+            declares build:); each must be in the section and declare build:'
         project:
           type: string
-          description: '[touch] with no target: only the sections of this project; [nrepl] only this project''s
-            routes; [flaky] only runs against this project'
+          description: '[targets] scope the listing to these configured projects (A,B; default every one: a scoped
+            call never reads a project it was not asked about); [touch] with no target: only the sections of this
+            project; [nrepl] only this project''s routes; [flaky] only runs against this project'
         suite:
           type: string
           description: '[flaky] only cases of this suite'
@@ -3928,12 +4147,13 @@ components:
             project''s images pinned by id, never built); the answer names the run id'
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         volumes:
           type: boolean
-          description: '[down] with run=<id> alone: also remove the volumes the isolated run created (default false:
-            kept, listed as stale-run-volumes). The only volume removal hive-compose does; the reaper does it too
-            when it reaps an isolated run'
+          description: '[stack-down] also remove the named volumes of the run''s own consumer compose projects (never
+            a provider''s); without it they are named under kept-volumes. [down] with run=<id> alone: also remove
+            the volumes the isolated run created (default false: kept, listed as stale-run-volumes); the reaper
+            does it too when it reaps an isolated run'
         run:
           type: string
           description: '[stack-up|stack-down|stack-status|plan|faults|why|test] the stack run id, ^[a-z0-9]{3,40}$
@@ -3954,14 +4174,19 @@ components:
         keep_up:
           type: boolean
           description: '[test] keep the stack up even when every cell passed (a failed matrix always stays up)'
+        pull:
+          type: boolean
+          description: '[build] pull newer base images first (--pull)'
         dry_run:
           type: boolean
-          description: '[test|up] answer the matrix, the stack plan and every runner spec; start nothing. [up] with
-            isolated/run: plan only, no side effect: the override, ports, pinned images and the memory admission
-            (need-mb, free-mb, verdict, and on refusal which sections would have to stop)'
+          description: '[test|adopt] test: answer the matrix, the stack plan and every runner spec; start nothing.
+            adopt: answer what would be adopted; change no state. [up] with isolated/run: plan only, no side effect:
+            the override, ports, pinned images and the memory admission (need-mb, free-mb, verdict, and on refusal
+            which sections would have to stop)'
         env:
-          description: '[up|switch|restart] extra environment for compose interpolation, e.g. {"HOST_GATEWAY_IP":
-            "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created,
+          description: '[up|switch|restart|build] extra environment for compose interpolation, e.g. {"HOST_GATEWAY_IP":
+            "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created (or,
+            for build, when the build runs: a secret interpolated into a build arg stays in the image history),
             and shown only as pass:<path>. The section remembers it for later up/restart/reaper passes (status call-env-keys);
             a null value ("VAR": null) forgets VAR (a no-op when not remembered); a reload that changes VAR''s declared
             value forgets it too'
@@ -3978,13 +4203,18 @@ components:
           description: '[up|switch] start only the named services, not their depends_on (which must already run)'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
         ttl_minutes:
           type: integer
           description: '[claim] make it a WAVE claim: live for this many minutes (at most :compose/claim-max-ttl-minutes,
             default 480) whether or not the owner (an agent or a coordinator, agent=coordinator:..) stays in the
             swarm; claim again to move its end, release to end it now'
+        all:
+          type: boolean
+          description: '[test] run the whole matrix (every suite against every project its suites apply to) when
+            neither suites nor projects is given; without it such a call is refused, naming what it would run (dry_run
+            plans it anyway)'
         projects:
           type: string
           description: '[test] projects under test, A,B (default every project a selected suite applies to)'
@@ -3998,21 +4228,24 @@ components:
           description: '[faults] what to do (default list)'
         allow_shared:
           type: boolean
-          description: '[up|switch|restart|down] recreate a service another live section holds (refused by default,
-            naming the holder section and its agents); down run=<id> volumes=true: remove the run''s volumes although
-            another agent claims a section of it'
+          description: '[up|switch|restart|claim|down] recreate a service another live section holds (refused by
+            default, naming the holder section and its agents); down run=<id> volumes=true: remove the run''s volumes
+            although another agent claims a section of it'
         proxy:
           type: string
           description: '[faults] proxy name <consumer>.<capability>'
         allow_orphans:
           type: boolean
-          description: '[up|switch|restart] go ahead although processes a dead docker daemon left running still
-            hold the section''s volumes or ports (refused by default, naming them)'
+          description: '[up|switch|restart|claim] go ahead although processes a dead docker daemon left running
+            still hold the section''s volumes or ports (refused by default, naming them)'
         shared_volumes:
           type: array
           description: '[up] narrow the preset''s :profile/run-shared-volumes: volumes an isolated run borrows from
             the shared project. BUILD CACHES ONLY (Go build/module cache, Maven repository), never a volume holding
             state; never removed with the run'
+        no_cache:
+          type: boolean
+          description: '[build] build without the layer cache (--no-cache)'
         ports:
           type:
           - string
@@ -4031,12 +4264,46 @@ components:
           type: string
           description: stamped by the MCP host on every call; claim/release fall back to it when agent is absent
             (addon/agent-param)
+        directory:
+          description: 'host key, accepted by every command: the caller; read by hive-mcp''s request context'
+        async:
+          description: 'host key, accepted by every command: hive-mcp wrap-handler-default-async-for-commands (async=false
+            reaches the handler)'
+        async-timeout-ms:
+          description: 'host key, accepted by every command: hive-mcp async params, advertised on every tool'
+        timeout_ms:
+          description: 'host key, accepted by every command: the caller; read and forwarded unchanged by bb-mcp''s
+            hive forwarder'
+        compact:
+          description: 'host key, accepted by every command: the caller; read by hive-mcp wrap-handler-compress,
+            not stripped'
+        project_id:
+          description: 'host key, accepted by every command: the caller; read by hive-mcp''s identity layer'
+        project-id:
+          description: 'host key, accepted by every command: the caller; hive-mcp envelope spelling of project_id'
+        tool:
+          description: 'host key, accepted by every command: the multi tool''s op shape'
+        depends_on:
+          description: 'host key, accepted by every command: the multi tool''s op shape (hive-mcp envelope set)'
+        id:
+          description: 'host key, accepted by every command: the multi tool: execute-op re-adds a caller op id as
+            :id'
+        entity_id:
+          description: 'host key, accepted by every command: the multi tool: normalize-op copies a caller op id
+            here'
+        _meta:
+          description: 'host key, accepted by every command: MCP request metadata'
       additionalProperties: true
-      description: The MCP `compose` tool params minus `command` (the op is the path segment / hive_call op). Booleans
+      description: 'The MCP `compose` tool params minus `command` (the op is the path segment / hive_call op). Booleans
         also accept the strings "true"/"false" on the MCP side (addon/flag); HTTP clients should send booleans.
-        Over MCP unknown keys are ignored; each Req_<command> schema below is closed (additionalProperties false)
-        so a client learns of a typo, while the server still ignores what it does not read. A declared param of
-        the wrong JSON type is answered 400 compose/invalid-param.
+        Over MCP and HTTP alike a key the command does not take refuses the call before anything runs: 400 compose/invalid-param
+        with unknown [names], valid [the command''s params] and did-you-mean {given: nearest} (hive-compose.api/unknown-params).
+        Keys the MCP host or a hive caller adds are always accepted (hive-compose.api/host-params: command, agent_id,
+        directory, async, async-timeout-ms, timeout_ms, compact, project_id, project-id, tool, depends_on, id, entity_id,
+        _meta and any key starting with _), and a null value is no param. Under the config :compose/strict-params
+        :warn such a call runs and its answer carries warnings [{unknown, did-you-mean}] instead; test with an unknown
+        key and no selection is refused in both modes. Each Req_<command> schema below is closed (additionalProperties
+        false). A declared param of the wrong JSON type is answered 400 compose/invalid-param.'
       x-source: generated
       x-from: hive-compose.addon/tool :inputSchema @ origin/staging
     Ok:
@@ -4090,6 +4357,9 @@ components:
       - compose/alias-shadows-service
       - compose/api-bind-failed
       - compose/attach-threw
+      - compose/build-busy
+      - compose/build-failed
+      - compose/build-unsupported
       - compose/bundle-unwritable
       - compose/cell-threw
       - compose/claim-ttl-over-max
@@ -4111,12 +4381,18 @@ components:
       - compose/faults-port-clash
       - compose/faults-unknown-proxy
       - compose/faults-unknown-toxic
+      - compose/fixture-plan-invalid
+      - compose/fixture-scope-held
       - compose/forbidden-origin
       - compose/fresh-external-volume
       - compose/held-by-another-section
       - compose/history-unreadable
       - compose/history-unwritable
       - compose/holders-disagree
+      - compose/host-config-missing
+      - compose/host-config-unreadable
+      - compose/host-port-taken
+      - compose/host-pressure
       - compose/inconsistent-resolution
       - compose/instance-not-ready
       - compose/instance-unhealthy
@@ -4162,6 +4438,7 @@ components:
       - compose/not-implemented
       - compose/not-initialized
       - compose/note-failed
+      - compose/nothing-to-run
       - compose/notice-dropped
       - compose/notice-failed
       - compose/orphan-check-failed
@@ -4178,6 +4455,7 @@ components:
       - compose/program-needs-command
       - compose/program-stop-failed
       - compose/program-unreadable
+      - compose/programs-only
       - compose/project-not-in-run
       - compose/record-threw
       - compose/release-threw
@@ -4194,6 +4472,7 @@ components:
       - compose/secret-unresolved
       - compose/shared-reset-without-tenancy
       - compose/stack-down-incomplete
+      - compose/stack-up-cancelled
       - compose/stacks-unsupported
       - compose/state-unreadable
       - compose/state-unwritable
@@ -4444,6 +4723,7 @@ components:
                 enum:
                 - recreate
                 - config-differs
+                - image-changed
               outcome:
                 type: object
                 description: per shared service what the engine did, from container ids before and after the call
@@ -4456,6 +4736,13 @@ components:
               outcome-unknown:
                 type: boolean
             x-source: hand
+        released-holders:
+          type: array
+          items:
+            type: string
+          description: unowned sections (no claim; inputs assumed or no configured preset or project names
+            them) whose ownership of the shared services this allow_shared call released
+          x-source: hand
         ownership-check:
           type: object
           properties:
@@ -4465,6 +4752,18 @@ components:
               type: string
             category:
               type: string
+          x-source: hand
+        image-check:
+          type: object
+          properties:
+            checked?:
+              type: boolean
+            reason:
+              type: string
+            error:
+              type: object
+          description: the guard could not compare the running image ids of services another live section holds
+            with the ids their tags name now, so an image rebuilt since was not seen
           x-source: hand
         holder-skipped:
           type: object
@@ -4554,6 +4853,7 @@ components:
                 enum:
                 - recreate
                 - config-differs
+                - image-changed
               outcome:
                 type: object
                 description: per shared service what the engine did, from container ids before and after the call
@@ -4576,6 +4876,18 @@ components:
             category:
               type: string
           x-source: hand
+        image-check:
+          type: object
+          properties:
+            checked?:
+              type: boolean
+            reason:
+              type: string
+            error:
+              type: object
+          description: the guard could not compare the running image ids of services another live section holds
+            with the ids their tags name now, so an image rebuilt since was not seen
+          x-source: hand
         holder-skipped:
           type: object
           properties:
@@ -4593,6 +4905,92 @@ components:
       - project
       - services
       - action
+      x-source: hand
+    BuildResult:
+      type: object
+      properties:
+        profile:
+          type: string
+        project:
+          type: string
+          description: 'the compose project name the images were built under: a tag is <project>-<service> unless
+            the service sets image:'
+        dir:
+          type: string
+          description: the project directory the build ran in (the holding section's for a held target)
+        built:
+          type: array
+          items:
+            type: object
+            properties:
+              service:
+                type: string
+              image:
+                type: string
+              id:
+                anyOf:
+                - type: string
+                - type: 'null'
+            required:
+            - service
+            - image
+            - id
+            x-source: hand
+        changed:
+          description: the services whose image id this build replaced (a fully cached build changes none)
+          type: array
+          items:
+            type: string
+        running-old-image:
+          description: 'active sections holding a service whose image this build replaced: their containers run
+            the old image, and the next up of any of them (also a claim start or a reaper re-up) recreates those
+            services; an up by a section that is not their only holder is refused (held-by-another-section, reason
+            image-changed) unless allow_shared'
+          type: array
+          items:
+            type: object
+            properties:
+              section:
+                type: string
+              agents:
+                type: array
+                items:
+                  type: string
+              services:
+                type: array
+                items:
+                  type: string
+            required:
+            - section
+            - agents
+            - services
+            x-source: hand
+        duration-ms:
+          type: integer
+        note:
+          type: string
+        image-ids-error:
+          type: object
+        holder-skipped:
+          type: object
+          properties:
+            section:
+              type: string
+            dir:
+              type: string
+            reason:
+              type: string
+          description: 'the section holding these services was not used: its dir no longer exists; the call ran
+            from the project defaults'
+          x-source: hand
+      required:
+      - profile
+      - project
+      - built
+      - running-old-image
+      - duration-ms
+      description: 'pipeline.build/build!: the images built with the section''s effective compose inputs; nothing
+        to build is built [] with a note'
       x-source: hand
     TouchResult:
       oneOf:
@@ -4897,6 +5295,21 @@ components:
             $ref: '#/components/schemas/StatusRow'
         problem:
           type: string
+        builds:
+          type: object
+          description: compose project -> the build running now {section services since}
+          additionalProperties:
+            type: object
+            properties:
+              section:
+                type: string
+              services:
+                type: array
+                items:
+                  type: string
+              since:
+                type: integer
+            x-source: hand
         last-pass:
           anyOf:
           - $ref: '#/components/schemas/ReaperPass'
@@ -4907,6 +5320,27 @@ components:
       - projects
       - profiles
       description: ops/status + :last-pass
+      x-source: hand
+    GeneratedProblem:
+      type: object
+      properties:
+        reason:
+          enum:
+          - generated-missing
+        project:
+          type: string
+        path:
+          type: string
+        generator:
+          type: string
+        manifest:
+          type: string
+      required:
+      - reason
+      - project
+      - path
+      description: 'promote.config/generated-missing: a declared generated path that is not there, with what generates
+        it and where that is declared; the path is reported, never created'
       x-source: hand
     TargetsResult:
       type: array
@@ -4923,10 +5357,20 @@ components:
             type: array
             items:
               type: string
+          generated:
+            description: every :project/generated entry that is missing (always present, empty when none)
+            type: array
+            items:
+              $ref: '#/components/schemas/GeneratedProblem'
+          problem:
+            description: the project's dir/compose-file preflight result; absent when there is none
+            $ref: '#/components/schemas/ProjectProblem'
         required:
         - project
         - always-on
         - profiles
+        description: 'ops/targets: what can be named as a target in each configured compose project, plus the generated
+          paths each declares and whether they are there'
         x-source: hand
     ProgramsResult:
       type: array
@@ -5235,6 +5679,38 @@ components:
         - routes
         x-source: hand
       x-source: hand
+    ProjectProblem:
+      type: object
+      properties:
+        reason:
+          enum:
+          - project-missing
+          - project-unreadable
+        project:
+          type: string
+        missing:
+          enum:
+          - dir
+          - compose-file
+        unreadable:
+          enum:
+          - dir
+          - compose-file
+        paths:
+          type: array
+          items:
+            type: string
+        looked-for:
+          type: array
+          items:
+            type: string
+      required:
+      - reason
+      - project
+      - paths
+      description: 'promote.config/project-preflight: why a configured project cannot be brought up (missing) or
+        could not be checked (unreadable), decided before docker runs'
+      x-source: hand
     ProjectsResult:
       type: array
       items:
@@ -5261,6 +5737,8 @@ components:
                   type: array
                   items:
                     type: string
+                problem:
+                  $ref: '#/components/schemas/ProjectProblem'
               x-source: hand
           stale-files:
             type: array
@@ -5272,6 +5750,8 @@ components:
         - name
         - managed?
         - label-files
+        description: one row per compose project docker knows, plus a row with status missing|unreadable for a configured
+          project whose dir or compose file is gone or could not be checked
         x-source: hand
     ReloadResult:
       type: object
@@ -5279,8 +5759,35 @@ components:
         source:
           enum:
           - config-source
+          - host-config-file
           - host-config
           - none
+          description: host-config-file, the host config file read afresh; host-config, the copy hive-mcp holds
+            in memory (only when the file could not be read, see config-file error)
+        config-file:
+          type: object
+          properties:
+            path:
+              type: string
+            differs-from-host?:
+              type: boolean
+            error:
+              type: string
+          x-source: hand
+        host-config-note:
+          type: string
+        includes:
+          type: array
+          description: the :compose/include entries read (a file, or a project directory holding .hive-compose.edn),
+            each with its error when it could not be read
+          items:
+            type: object
+            properties:
+              path:
+                type: string
+              error:
+                type: string
+            x-source: hand
         profiles:
           type: array
           items:
@@ -5390,6 +5897,30 @@ components:
           type: array
           items:
             type: string
+        dry-run:
+          type: boolean
+          description: dry_run=true answered the plan; no state changed
+        would-adopt:
+          type: array
+          description: dry_run only (ops/adopt-plan-view)
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              project:
+                type: string
+              services:
+                type: array
+                items:
+                  type: string
+              needs:
+                type: array
+                items:
+                  type: string
+              inputs:
+                type: string
+            x-source: hand
       required:
       - adopted
       x-source: hand
@@ -5417,8 +5948,14 @@ components:
     PlanResult:
       type: object
       additionalProperties: true
-      description: 'pipeline.stacks/plan: what stack-up would start, share or find running'
+      description: 'pipeline.stacks/plan: what stack-up would start, share or find running; problems: the ProjectProblem
+        of every project the stack brings up whose dir or compose file is missing or unreadable (absent when none)'
       x-source: hand
+      properties:
+        problems:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectProblem'
     FlakyResult:
       type: object
       additionalProperties: true
@@ -5433,13 +5970,14 @@ components:
     TestResult:
       type: object
       additionalProperties: true
-      description: 'pipeline.suites/test!: run, stack, status (passed|failed|error), exit (0 every cell passed,
-        1 a test failed, 2 something could not run; 2 wins), summary, one cell per suite x project (x variant: suite/id
-        <suite>@<variant>, variant; the variant env is set on the suite RUNNER only, the stack and its consumers
-        are NOT restarted or re-env''d per variant; a suite without variants under a variants filter ran once and
-        carries variant-note), each with status, reason when it did not pass (error: could not run, e.g. report/none,
-        report/empty, a runner category) and service when known, report cut to totals, every case {case/id case/status
-        case/time-s} and the failed cases with their texts; skip-fails?, stack-kept?, claimed-by, summary-file'
+      description: 'pipeline.suites/test!: plan {projects, suites, cells, services: containers the stack starts}
+        first, run, stack, status (passed|failed|error), exit (0 every cell passed, 1 a test failed, 2 something
+        could not run; 2 wins), summary, one cell per suite x project (x variant: suite/id <suite>@<variant>, variant;
+        the variant env is set on the suite RUNNER only, the stack and its consumers are NOT restarted or re-env''d
+        per variant; a suite without variants under a variants filter ran once and carries variant-note), each with
+        status, reason when it did not pass (error: could not run, e.g. report/none, report/empty, a runner category)
+        and service when known, report cut to totals, every case {case/id case/status case/time-s} and the failed
+        cases with their texts; skip-fails?, stack-kept?, claimed-by, summary-file'
       x-source: hand
     Req_help:
       type: object
@@ -5453,9 +5991,15 @@ components:
       x-source: generated
     Req_targets:
       type: object
-      additionalProperties: true
-      description: takes no params
+      properties:
+        project:
+          type: string
+          description: '[targets] scope the listing to these configured projects (A,B; default every one: a scoped
+            call never reads a project it was not asked about); [touch] with no target: only the sections of this
+            project; [nrepl] only this project''s routes; [flaky] only runs against this project'
+      additionalProperties: false
       x-source: generated
+      x-params-from: hive-compose.addon/command-params (the API refuses any other key)
     Req_programs:
       type: object
       additionalProperties: true
@@ -5466,21 +6010,23 @@ components:
       properties:
         allow_orphans:
           type: boolean
-          description: '[up|switch|restart] go ahead although processes a dead docker daemon left running still
-            hold the section''s volumes or ports (refused by default, naming them)'
+          description: '[up|switch|restart|claim] go ahead although processes a dead docker daemon left running
+            still hold the section''s volumes or ports (refused by default, naming them)'
         allow_shared:
           type: boolean
-          description: '[up|switch|restart|down] recreate a service another live section holds (refused by default,
-            naming the holder section and its agents); down run=<id> volumes=true: remove the run''s volumes although
-            another agent claims a section of it'
+          description: '[up|switch|restart|claim|down] recreate a service another live section holds (refused by
+            default, naming the holder section and its agents); down run=<id> volumes=true: remove the run''s volumes
+            although another agent claims a section of it'
         dry_run:
           type: boolean
-          description: '[test|up] answer the matrix, the stack plan and every runner spec; start nothing. [up] with
-            isolated/run: plan only, no side effect: the override, ports, pinned images and the memory admission
-            (need-mb, free-mb, verdict, and on refusal which sections would have to stop)'
+          description: '[test|adopt] test: answer the matrix, the stack plan and every runner spec; start nothing.
+            adopt: answer what would be adopted; change no state. [up] with isolated/run: plan only, no side effect:
+            the override, ports, pinned images and the memory admission (need-mb, free-mb, verdict, and on refusal
+            which sections would have to stop)'
         env:
-          description: '[up|switch|restart] extra environment for compose interpolation, e.g. {"HOST_GATEWAY_IP":
-            "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created,
+          description: '[up|switch|restart|build] extra environment for compose interpolation, e.g. {"HOST_GATEWAY_IP":
+            "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created (or,
+            for build, when the build runs: a secret interpolated into a build arg stays in the image history),
             and shown only as pass:<path>. The section remembers it for later up/restart/reaper passes (status call-env-keys);
             a null value ("VAR": null) forgets VAR (a no-op when not remembered); a reload that changes VAR''s declared
             value forgets it too'
@@ -5507,7 +6053,7 @@ components:
             port'
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         run:
           type: string
           description: '[stack-up|stack-down|stack-status|plan|faults|why|test] the stack run id, ^[a-z0-9]{3,40}$
@@ -5522,7 +6068,7 @@ components:
             state; never removed with the run'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
         wait:
           type: boolean
@@ -5541,16 +6087,17 @@ components:
       properties:
         allow_orphans:
           type: boolean
-          description: '[up|switch|restart] go ahead although processes a dead docker daemon left running still
-            hold the section''s volumes or ports (refused by default, naming them)'
+          description: '[up|switch|restart|claim] go ahead although processes a dead docker daemon left running
+            still hold the section''s volumes or ports (refused by default, naming them)'
         allow_shared:
           type: boolean
-          description: '[up|switch|restart|down] recreate a service another live section holds (refused by default,
-            naming the holder section and its agents); down run=<id> volumes=true: remove the run''s volumes although
-            another agent claims a section of it'
+          description: '[up|switch|restart|claim|down] recreate a service another live section holds (refused by
+            default, naming the holder section and its agents); down run=<id> volumes=true: remove the run''s volumes
+            although another agent claims a section of it'
         env:
-          description: '[up|switch|restart] extra environment for compose interpolation, e.g. {"HOST_GATEWAY_IP":
-            "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created,
+          description: '[up|switch|restart|build] extra environment for compose interpolation, e.g. {"HOST_GATEWAY_IP":
+            "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created (or,
+            for build, when the build runs: a secret interpolated into a build arg stays in the image history),
             and shown only as pass:<path>. The section remembers it for later up/restart/reaper passes (status call-env-keys);
             a null value ("VAR": null) forgets VAR (a no-op when not remembered); a reload that changes VAR''s declared
             value forgets it too'
@@ -5564,10 +6111,10 @@ components:
           description: '[up|switch] start only the named services, not their depends_on (which must already run)'
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
         wait:
           type: boolean
@@ -5584,14 +6131,18 @@ components:
     Req_down:
       type: object
       properties:
+        agent:
+          type: string
+          description: '[claim|release] the agent claiming; defaults to the caller''s agent_id. [down] with run=<id>
+            volumes=true: the caller, whose own claims on the run do not block'
         allow_shared:
           type: boolean
-          description: '[up|switch|restart|down] recreate a service another live section holds (refused by default,
-            naming the holder section and its agents); down run=<id> volumes=true: remove the run''s volumes although
-            another agent claims a section of it'
+          description: '[up|switch|restart|claim|down] recreate a service another live section holds (refused by
+            default, naming the holder section and its agents); down run=<id> volumes=true: remove the run''s volumes
+            although another agent claims a section of it'
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         run:
           type: string
           description: '[stack-up|stack-down|stack-status|plan|faults|why|test] the stack run id, ^[a-z0-9]{3,40}$
@@ -5601,13 +6152,14 @@ components:
             the whole run down'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
         volumes:
           type: boolean
-          description: '[down] with run=<id> alone: also remove the volumes the isolated run created (default false:
-            kept, listed as stale-run-volumes). The only volume removal hive-compose does; the reaper does it too
-            when it reaps an isolated run'
+          description: '[stack-down] also remove the named volumes of the run''s own consumer compose projects (never
+            a provider''s); without it they are named under kept-volumes. [down] with run=<id> alone: also remove
+            the volumes the isolated run created (default false: kept, listed as stale-run-volumes); the reaper
+            does it too when it reaps an isolated run'
       additionalProperties: false
       x-source: generated
       x-params-from: hive-compose.addon/command-params (the API refuses any other key)
@@ -5621,7 +6173,7 @@ components:
       properties:
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         run:
           type: string
           description: '[stack-up|stack-down|stack-status|plan|faults|why|test] the stack run id, ^[a-z0-9]{3,40}$
@@ -5631,7 +6183,7 @@ components:
             the whole run down'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
       additionalProperties: false
       x-source: generated
@@ -5646,16 +6198,17 @@ components:
       properties:
         allow_orphans:
           type: boolean
-          description: '[up|switch|restart] go ahead although processes a dead docker daemon left running still
-            hold the section''s volumes or ports (refused by default, naming them)'
+          description: '[up|switch|restart|claim] go ahead although processes a dead docker daemon left running
+            still hold the section''s volumes or ports (refused by default, naming them)'
         allow_shared:
           type: boolean
-          description: '[up|switch|restart|down] recreate a service another live section holds (refused by default,
-            naming the holder section and its agents); down run=<id> volumes=true: remove the run''s volumes although
-            another agent claims a section of it'
+          description: '[up|switch|restart|claim|down] recreate a service another live section holds (refused by
+            default, naming the holder section and its agents); down run=<id> volumes=true: remove the run''s volumes
+            although another agent claims a section of it'
         env:
-          description: '[up|switch|restart] extra environment for compose interpolation, e.g. {"HOST_GATEWAY_IP":
-            "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created,
+          description: '[up|switch|restart|build] extra environment for compose interpolation, e.g. {"HOST_GATEWAY_IP":
+            "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created (or,
+            for build, when the build runs: a secret interpolated into a build arg stays in the image history),
             and shown only as pass:<path>. The section remembers it for later up/restart/reaper passes (status call-env-keys);
             a null value ("VAR": null) forgets VAR (a no-op when not remembered); a reload that changes VAR''s declared
             value forgets it too'
@@ -5666,7 +6219,7 @@ components:
             - type: 'null'
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         recreate:
           type: boolean
           description: '[restart] recreate the containers (up --force-recreate --no-deps) instead of restarting
@@ -5680,7 +6233,47 @@ components:
             the whole run down'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
+            or a,b'
+      additionalProperties: false
+      x-source: generated
+      x-params-from: hive-compose.addon/command-params (the API refuses any other key)
+      x-requires-one-of:
+      - target
+      - profile
+      description: 'target resolves a section; else profile looks up a preset or active section id (ops/subject).
+        Neither: missing-param.'
+    Req_build:
+      type: object
+      properties:
+        env:
+          description: '[up|switch|restart|build] extra environment for compose interpolation, e.g. {"HOST_GATEWAY_IP":
+            "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created (or,
+            for build, when the build runs: a secret interpolated into a build arg stays in the image history),
+            and shown only as pass:<path>. The section remembers it for later up/restart/reaper passes (status call-env-keys);
+            a null value ("VAR": null) forgets VAR (a no-op when not remembered); a reload that changes VAR''s declared
+            value forgets it too'
+          type: object
+          additionalProperties:
+            anyOf:
+            - $ref: '#/components/schemas/EnvValue'
+            - type: 'null'
+        no_cache:
+          type: boolean
+          description: '[build] build without the layer cache (--no-cache)'
+        profile:
+          type: string
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
+        pull:
+          type: boolean
+          description: '[build] pull newer base images first (--pull)'
+        services:
+          type: string
+          description: '[build] the services to build, a,b (default every service of the section''s closure that
+            declares build:); each must be in the section and declare build:'
+        target:
+          type: string
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
       additionalProperties: false
       x-source: generated
@@ -5695,11 +6288,12 @@ components:
       properties:
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         project:
           type: string
-          description: '[touch] with no target: only the sections of this project; [nrepl] only this project''s
-            routes; [flaky] only runs against this project'
+          description: '[targets] scope the listing to these configured projects (A,B; default every one: a scoped
+            call never reads a project it was not asked about); [touch] with no target: only the sections of this
+            project; [nrepl] only this project''s routes; [flaky] only runs against this project'
         run:
           type: string
           description: '[stack-up|stack-down|stack-status|plan|faults|why|test] the stack run id, ^[a-z0-9]{3,40}$
@@ -5709,7 +6303,7 @@ components:
             the whole run down'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
       additionalProperties: false
       x-source: generated
@@ -5719,7 +6313,7 @@ components:
       properties:
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         run:
           type: string
           description: '[stack-up|stack-down|stack-status|plan|faults|why|test] the stack run id, ^[a-z0-9]{3,40}$
@@ -5729,7 +6323,7 @@ components:
             the whole run down'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
       additionalProperties: false
       x-source: generated
@@ -5744,7 +6338,7 @@ components:
       properties:
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         run:
           type: string
           description: '[stack-up|stack-down|stack-status|plan|faults|why|test] the stack run id, ^[a-z0-9]{3,40}$
@@ -5757,7 +6351,7 @@ components:
           description: '[logs] lines per service (default 100)'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
       additionalProperties: false
       x-source: generated
@@ -5772,17 +6366,27 @@ components:
       properties:
         agent:
           type: string
-          description: '[claim|release] the agent claiming; defaults to the caller''s agent_id'
+          description: '[claim|release] the agent claiming; defaults to the caller''s agent_id. [down] with run=<id>
+            volumes=true: the caller, whose own claims on the run do not block'
         agent_id:
           type: string
           description: stamped by the MCP host on every call; claim/release fall back to it when agent is absent
             (addon/agent-param)
+        allow_orphans:
+          type: boolean
+          description: '[up|switch|restart|claim] go ahead although processes a dead docker daemon left running
+            still hold the section''s volumes or ports (refused by default, naming them)'
+        allow_shared:
+          type: boolean
+          description: '[up|switch|restart|claim|down] recreate a service another live section holds (refused by
+            default, naming the holder section and its agents); down run=<id> volumes=true: remove the run''s volumes
+            although another agent claims a section of it'
         note:
           type: string
           description: '[claim] what the agent works on (required with ttl_minutes)'
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         run:
           type: string
           description: '[stack-up|stack-down|stack-status|plan|faults|why|test] the stack run id, ^[a-z0-9]{3,40}$
@@ -5792,7 +6396,7 @@ components:
             the whole run down'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
         ttl_minutes:
           type: integer
@@ -5812,14 +6416,15 @@ components:
       properties:
         agent:
           type: string
-          description: '[claim|release] the agent claiming; defaults to the caller''s agent_id'
+          description: '[claim|release] the agent claiming; defaults to the caller''s agent_id. [down] with run=<id>
+            volumes=true: the caller, whose own claims on the run do not block'
         agent_id:
           type: string
           description: stamped by the MCP host on every call; claim/release fall back to it when agent is absent
             (addon/agent-param)
         profile:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] preset or active section id'
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         run:
           type: string
           description: '[stack-up|stack-down|stack-status|plan|faults|why|test] the stack run id, ^[a-z0-9]{3,40}$
@@ -5832,7 +6437,7 @@ components:
           description: '[release] stop the section now when no claim is left (what other sections need stays up)'
         target:
           type: string
-          description: '[up|switch|down|stop|restart|touch|ps|logs] services or native profiles: name, project/name,
+          description: '[up|switch|down|stop|restart|build|touch|ps|logs] services or native profiles: name, project/name,
             or a,b'
       additionalProperties: false
       x-source: generated
@@ -5855,8 +6460,9 @@ components:
           description: '[nrepl] a file or directory: answers the shared nREPL that drives it'
         project:
           type: string
-          description: '[touch] with no target: only the sections of this project; [nrepl] only this project''s
-            routes; [flaky] only runs against this project'
+          description: '[targets] scope the listing to these configured projects (A,B; default every one: a scoped
+            call never reads a project it was not asked about); [touch] with no target: only the sections of this
+            project; [nrepl] only this project''s routes; [flaky] only runs against this project'
       additionalProperties: false
       x-source: generated
       x-params-from: hive-compose.addon/command-params (the API refuses any other key)
@@ -5867,9 +6473,16 @@ components:
       x-source: generated
     Req_adopt:
       type: object
-      additionalProperties: true
-      description: takes no params
+      properties:
+        dry_run:
+          type: boolean
+          description: '[test|adopt] test: answer the matrix, the stack plan and every runner spec; start nothing.
+            adopt: answer what would be adopted; change no state. [up] with isolated/run: plan only, no side effect:
+            the override, ports, pinned images and the memory admission (need-mb, free-mb, verdict, and on refusal
+            which sections would have to stop)'
+      additionalProperties: false
       x-source: generated
+      x-params-from: hive-compose.addon/command-params (the API refuses any other key)
     Req_projects:
       type: object
       additionalProperties: true
@@ -5883,8 +6496,9 @@ components:
           description: '[flaky] how many ranked cases (default 20)'
         project:
           type: string
-          description: '[touch] with no target: only the sections of this project; [nrepl] only this project''s
-            routes; [flaky] only runs against this project'
+          description: '[targets] scope the listing to these configured projects (A,B; default every one: a scoped
+            call never reads a project it was not asked about); [touch] with no target: only the sections of this
+            project; [nrepl] only this project''s routes; [flaky] only runs against this project'
         suite:
           type: string
           description: '[flaky] only cases of this suite'
@@ -5956,6 +6570,12 @@ components:
         stack:
           type: string
           description: '[stack-up|stack-down|stack-status|plan] stack id under :compose/stacks'
+        volumes:
+          type: boolean
+          description: '[stack-down] also remove the named volumes of the run''s own consumer compose projects (never
+            a provider''s); without it they are named under kept-volumes. [down] with run=<id> alone: also remove
+            the volumes the isolated run created (default false: kept, listed as stale-run-volumes); the reaper
+            does it too when it reaps an isolated run'
       additionalProperties: false
       x-source: generated
       x-params-from: hive-compose.addon/command-params (the API refuses any other key)
@@ -6010,11 +6630,17 @@ components:
     Req_test:
       type: object
       properties:
+        all:
+          type: boolean
+          description: '[test] run the whole matrix (every suite against every project its suites apply to) when
+            neither suites nor projects is given; without it such a call is refused, naming what it would run (dry_run
+            plans it anyway)'
         dry_run:
           type: boolean
-          description: '[test|up] answer the matrix, the stack plan and every runner spec; start nothing. [up] with
-            isolated/run: plan only, no side effect: the override, ports, pinned images and the memory admission
-            (need-mb, free-mb, verdict, and on refusal which sections would have to stop)'
+          description: '[test|adopt] test: answer the matrix, the stack plan and every runner spec; start nothing.
+            adopt: answer what would be adopted; change no state. [up] with isolated/run: plan only, no side effect:
+            the override, ports, pinned images and the memory admission (need-mb, free-mb, verdict, and on refusal
+            which sections would have to stop)'
         keep_up:
           type: boolean
           description: '[test] keep the stack up even when every cell passed (a failed matrix always stays up)'
@@ -6117,7 +6743,9 @@ components:
       x-source: hand
   responses:
     BadRequest:
-      description: compose/missing-param, compose/invalid-param (also a body that is not a JSON object)
+      description: 'compose/missing-param (also `test` with neither suites nor projects and no all=true: would-run
+        names the matrix), compose/invalid-param (a param the command does not take: unknown, valid, did-you-mean;
+        a wrong JSON type; a body that is not a JSON object)'
       content:
         application/json:
           schema:
@@ -6130,15 +6758,16 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorEnvelope'
     Conflict:
-      description: compose/not-active, compose/not-claimed, compose/orphans-hold-resources, compose/held-by-another-section
-        (pass allow_orphans / allow_shared), compose/holders-disagree (pass profile=<id>)
+      description: compose/build-busy (one build per compose project at a time), compose/not-active, compose/not-claimed,
+        compose/orphans-hold-resources, compose/held-by-another-section (pass allow_orphans / allow_shared), compose/holders-disagree
+        (pass profile=<id>)
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorEnvelope'
     EngineFailed:
-      description: compose/command-failed (docker compose exited non-zero; stderr scrubbed and clipped), compose/secret-unresolved,
-        secrets/unknown-backend
+      description: compose/command-failed (docker compose exited non-zero; stderr scrubbed and clipped), compose/build-failed
+        (service, exit, output-tail, timed-out?), compose/secret-unresolved, secrets/unknown-backend
       content:
         application/json:
           schema:
@@ -6162,7 +6791,8 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorEnvelope'
     Unavailable:
-      description: compose/not-initialized (addon not active), compose/invalid-config
+      description: compose/not-initialized (addon not active), compose/invalid-config, compose/build-unsupported
+        (the engine cannot build images)
       content:
         application/json:
           schema:

@@ -1,0 +1,4 @@
+[[{"command" "logs", "profile" "api", "tail" 5}
+  {:error? false, :body {"out" "log"}}]
+ [{"command" "logs", "profile" "api"}
+  {:error? false, :body {"out" "log"}}]]

@@ -89,6 +89,22 @@
               :when (seq ps)]
           [svc ps])))
 
+(defn- offset-ports
+  "Published ports `pub` ({service {port-key host-port}}), each host port
+   shifted by `offset`."
+  [pub offset]
+  (into (sorted-map) (for [[s m] pub]
+                       [s (into (sorted-map) (for [[k h] m] [k (+ h offset)]))])))
+
+(defn- fixed-ports
+  "{service {port-key host-port}} of the host ports a :publish policy fixes
+   (0, docker picks, is left out; a service with none is left out)."
+  [publish]
+  (into (sorted-map) (for [[s m] publish
+                           :let [fixed (into (sorted-map) (for [[c h] m :when (pos? h)] [(str c) h]))]
+                           :when (seq fixed)]
+                       [s fixed])))
+
 (defn planned-ports
   "{service {port-key host-port}} a copy publishes under PortPolicy
    `policy`, known before `up`; nil for :ephemeral (docker picks)."
@@ -98,12 +114,8 @@
       (= :ephemeral policy) nil
       (or (nil? policy) (= :strip policy)) {}
       (= :keep policy) pub
-      (:offset policy) (into (sorted-map) (for [[s m] pub]
-                                            [s (into (sorted-map) (for [[k h] m] [k (+ h (:offset policy))]))]))
-      (:publish policy) (into (sorted-map) (for [[s m] (:publish policy)
-                                                 :let [m (into (sorted-map) (for [[c h] m :when (pos? h)] [(str c) h]))]
-                                                 :when (seq m)]
-                                             [s m]))
+      (:offset policy) (offset-ports pub (:offset policy))
+      (:publish policy) (fixed-ports (:publish policy))
       :else {})))
 
 (defn named-containers
@@ -175,6 +187,38 @@
           (r/ok [])
           ports))
 
+(defn- offset-entries
+  "Result<{service ports-value}> of PortPolicy {:offset n}: every service of
+   `with-ports` that publishes a host port gets its ports shifted by n."
+  [with-ports offset]
+  (reduce (fn [acc [s sm]]
+            (if-not (some host-port (get sm "ports"))
+              acc
+              (let [x (shifted s (get sm "ports") offset)]
+                (if (r/err? x) (reduced x) (r/map-ok acc #(assoc % s (tagged "!override" (:ok x))))))))
+          (r/ok (sorted-map))
+          with-ports))
+
+(defn- publish-list
+  "The ports value of one service of a :publish policy, `m` {port host}, on
+   127.0.0.1 (host 0: docker picks). m6: a key \"53/udp\" publishes a udp port."
+  [m]
+  (vec (for [[c h] (sort-by (comp str key) m)
+             :let [[t proto] (str/split (str c) #"/" 2)]]
+         (port-entry (parse-long t) "127.0.0.1" (or proto "tcp") (when (pos? h) h)))))
+
+(defn- publish-entries
+  "Result<{service ports-value}> of PortPolicy {:publish `pub`}: the services
+   it names publish exactly those ports, every other service of `with-ports`
+   none; a service the model does not define is refused."
+  [model with-ports pub]
+  (if-let [unknown (seq (remove (services model) (keys pub)))]
+    (invalid {:services (vec (sort unknown)) :hint "ports publish names services the model does not define"})
+    (r/ok (into (sorted-map)
+                (concat
+                 (for [[s _] with-ports :when (not (contains? pub s))] [s reset-list])
+                 (for [[s m] pub] [s (tagged "!override" (publish-list m))]))))))
+
 (defn- ports-entries
   "Result<{service ports-value}> of PortPolicy `policy` over `model`."
   [model policy]
@@ -185,27 +229,8 @@
       (= :ephemeral policy) (r/ok (into (sorted-map)
                                         (map (fn [[s sm]] [s (tagged "!override" (ephemeral-ports (get sm "ports")))]))
                                         with-ports))
-      (:offset policy)
-      (reduce (fn [acc [s sm]]
-                (if-not (some host-port (get sm "ports"))
-                  acc
-                  (let [x (shifted s (get sm "ports") (:offset policy))]
-                    (if (r/err? x) (reduced x) (r/map-ok acc #(assoc % s (tagged "!override" (:ok x))))))))
-              (r/ok (sorted-map))
-              with-ports)
-      (:publish policy)
-      (let [pub (:publish policy)]
-        (if-let [unknown (seq (remove (services model) (keys pub)))]
-          (invalid {:services (vec (sort unknown)) :hint "ports publish names services the model does not define"})
-          (r/ok (into (sorted-map)
-                      (concat
-                       (for [[s _] with-ports :when (not (contains? pub s))] [s reset-list])
-                       (for [[s m] pub]
-                         ;; m6: a key "53/udp" publishes a udp port
-                         [s (tagged "!override" (vec (for [[c h] (sort-by (comp str key) m)
-                                                           :let [[t proto] (str/split (str c) #"/" 2)]]
-                                                       (port-entry (parse-long t) "127.0.0.1" (or proto "tcp")
-                                                                   (when (pos? h) h)))))]))))))
+      (:offset policy) (offset-entries with-ports (:offset policy))
+      (:publish policy) (publish-entries model with-ports (:publish policy))
       :else (invalid {:ports policy}))))
 
 (defn- name-resets
@@ -266,6 +291,17 @@
                         "name" (if derived? (str base "_" k) nm)
                         "driver" reset-null "driver_opts" reset-null "labels" reset-null}]))))))
 
+(defn- static-addresses
+  "[{:network :service}] of every service network attachment of `model`
+   with a static ipv4_address or ipv6_address."
+  [model]
+  (for [[svc sm] (sort-by key (services model))
+        :let [ns (get sm "networks")]
+        :when (map? ns)
+        [n cfg] ns
+        :when (or (get cfg "ipv4_address") (get cfg "ipv6_address"))]
+    {:network n :service svc}))
+
 (defn- networks-entries
   "Result<{key {\"name\" new}}> (M5): every non-external top-level network
    of `model` with an explicit name gets the copy's own name `<project>_<key>`
@@ -275,12 +311,7 @@
   [model]
   (let [project (get model "name")
         nets (get model "networks" {})
-        static (for [[svc sm] (sort-by key (services model))
-                     :let [ns (get sm "networks")]
-                     :when (map? ns)
-                     [n cfg] ns
-                     :when (or (get cfg "ipv4_address") (get cfg "ipv6_address"))]
-                 {:network n :service svc})]
+        static (static-addresses model)]
     (cond
       (seq static)
       (invalid {:networks (vec (distinct (map :network static))) :static-addresses (vec static)

@@ -1,0 +1,31 @@
+[[{"command" "who"}
+  {:error? false,
+   :body
+   {"sections"
+    [{"in-use-via" [],
+      "activity" ["nrepl"],
+      "project" "shop",
+      "id" "api",
+      "reap-in-seconds" 3600,
+      "idle-seconds" 0,
+      "claims"
+      {"coordinator:x"
+       {"note" "gate",
+        "since" 1795367920000,
+        "seen" 1795367920000,
+        "wave?" true,
+        "expires-in-seconds" 14400,
+        "until" 1795382320000},
+       "ling-1"
+       {"since" 1795367920000,
+        "seen" 1795367920000,
+        "wave?" false,
+        "expires-in-seconds" 1800},
+       "ling-2"
+       {"since" 1795367920000,
+        "seen" 1795367920000,
+        "wave?" false,
+        "expires-in-seconds" 1800}},
+      "in-use?" false,
+      "used-by" []}],
+    "agents" [{"id" "ling-1", "cwd" "/w/shop", "sections" ["api"]}]}}]]

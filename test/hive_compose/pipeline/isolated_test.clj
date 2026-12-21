@@ -408,9 +408,11 @@
     (is (= ["docker" "compose" "--project-directory" "/w/dc" "-p" "dc" "-f" "a.yml" "-f" "/s/o.yaml" "--profile" "e2e"]
            (cli/base-argv (assoc p :profile/override "/s/o.yaml"))))))
 
-(deftest only-the-isolated-pipeline-can-remove-a-volume
+(deftest only-the-isolated-pipeline-can-remove-a-run-volume
+  ;; IIsolatedRuns' removal; stack-down's own (IProjectVolumes/-remove-volumes!)
+  ;; is a different method, for a stack run's consumer projects only
   (let [callers (for [f (file-seq (io/file "src")) :when (str/ends-with? (str f) ".clj")
-                      :when (str/includes? (slurp f) "-remove-volumes!")]
+                      :when (str/includes? (slurp f) "-remove-run-volumes!")]
                   (str/replace (str f) #"^.*src/" ""))]
     (is (= #{"hive_compose/port.clj" "hive_compose/adapter/cli.clj" "hive_compose/pipeline/isolated.clj"}
            (set callers)))))
@@ -607,7 +609,9 @@
           [rid reaped] (reaped-run ctx clock)]
       (isolated/after-reap! ctx reaped ok-roster)
       (is (get-in @(:state ctx) [:runs rid :volumes-due-at]) "marked")
-      (let [x (hive-compose.addon/dispatch a command {"profile" "checkout" "run" rid "agent" "ling-1"})]
+      ;; strict params: only claim takes agent (touch would refuse it)
+      (let [x (hive-compose.addon/dispatch a command (cond-> {"profile" "checkout" "run" rid}
+                                                        (= "claim" command) (assoc "agent" "ling-1")))]
         (is (r/ok? x) (str command " " (pr-str x)))
         (is (true? (get-in x [:ok :mark-cancelled])) command))
       (is (nil? (get-in @(:state ctx) [:runs rid :volumes-due-at])) (str command " cancels the mark")))))

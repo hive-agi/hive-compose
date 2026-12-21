@@ -1,0 +1,12 @@
+[[{"command" "claim", "target" "stack:shoprun1", "agent" "ling-1"}
+  {:error? false,
+   :body
+   {"run" "shoprun1",
+    "claims" {"ling-1" {"since" 1795367920000, "seen" 1795367920000}},
+    "claim"
+    {"since" 1795367920000,
+     "seen" 1795367920000,
+     "wave?" false,
+     "expires-in-seconds" 1800}}}]
+ [{"command" "release", "target" "stack:shoprun1", "agent" "ling-1"}
+  {:error? false, :body {"run" "shoprun1", "claims" {}}}]]

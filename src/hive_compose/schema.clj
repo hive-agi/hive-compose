@@ -68,43 +68,51 @@
   [:set [:enum :nrepl :published :cpu]])
 
 (def Profile
-  [:map
-   [:profile/id ProfileId]
-   [:profile/dir [:string {:min 1}]]
-   [:profile/files {:optional true} [:vector [:string {:min 1}]]]
-   [:profile/project {:optional true} [:re #"^[a-z0-9][a-z0-9_-]*$"]]
-   [:profile/compose-profiles {:optional true} [:vector ProfileId]]
-   [:profile/services {:optional true} [:vector [:string {:min 1}]]]
-   [:profile/programs {:optional true} [:vector Program]]
-   [:profile/env {:optional true} Env]
-   ;; the env a call gave (up/switch/restart env=), kept so a later call on the
-   ;; same section never falls back to weaker env; references stay references
-   [:profile/call-env {:optional true} Env]
-   ;; a target section that runs from another (holding) section's dir, files
-   ;; and env: its id; a reload then keeps those and rebases only the rest
-   [:profile/inputs-from {:optional true} ProfileId]
-   [:profile/wait? {:optional true} :boolean]
-   [:profile/no-deps? {:optional true} :boolean]
-   [:profile/ttl-minutes {:optional true} [:int {:min 1}]]
-   [:profile/idle-action {:optional true} IdleAction]
-   [:profile/activity {:optional true} Activity]
-   [:profile/description {:optional true} :string]
-   ;; an isolated run of the section (FUN-D): the run id, the shared compose
-   ;; project it copies, and the generated override appended as the last -f
-   [:profile/run {:optional true} [:re #"^[a-z0-9]{3,40}\z"]]
-   [:profile/base-project {:optional true} [:re #"^[a-z0-9][a-z0-9_-]*$"]]
-   [:profile/override {:optional true} [:string {:min 1}]]
-   ;; G8: top-level volumes of the shared project an isolated run of this
-   ;; preset BORROWS instead of creating its own (declared external, named
-   ;; <shared-project>_<key>, never removed with the run). BUILD CACHES ONLY
-   ;; (Go build/module cache, Maven repository), NEVER a volume that holds
-   ;; state: hive-compose cannot tell a cache from state, so two runs sharing
-   ;; a state volume would not be isolated. Opt-in; a call may only narrow it.
-   [:profile/run-shared-volumes {:optional true} [:vector [:string {:min 1}]]]
-   ;; FUN-D (B): the declared memory budget, in MiB, of an isolated run of
-   ;; this section's whole closure; when present it is the run's admission
-   ;; figure instead of the per-service sum
-   [:profile/run-mem-mb {:optional true} [:int {:min 1}]]])
+  "A section or preset. `:profile/compose? false` (no compose project, only
+   host programs) together with `:profile/services` is refused: there is no
+   compose project to run those services, and up would drop them silently."
+  [:and
+   [:map
+    [:profile/id ProfileId]
+    [:profile/dir [:string {:min 1}]]
+    [:profile/files {:optional true} [:vector [:string {:min 1}]]]
+    [:profile/project {:optional true} [:re #"^[a-z0-9][a-z0-9_-]*$"]]
+    [:profile/compose-profiles {:optional true} [:vector ProfileId]]
+    [:profile/services {:optional true} [:vector [:string {:min 1}]]]
+    ;; false: no compose project, only host programs (Project :project/compose?)
+    [:profile/compose? {:optional true} :boolean]
+    [:profile/programs {:optional true} [:vector Program]]
+    [:profile/env {:optional true} Env]
+    ;; the env a call gave (up/switch/restart env=), kept so a later call on the
+    ;; same section never falls back to weaker env; references stay references
+    [:profile/call-env {:optional true} Env]
+    ;; a target section that runs from another (holding) section's dir, files
+    ;; and env: its id; a reload then keeps those and rebases only the rest
+    [:profile/inputs-from {:optional true} ProfileId]
+    [:profile/wait? {:optional true} :boolean]
+    [:profile/no-deps? {:optional true} :boolean]
+    [:profile/ttl-minutes {:optional true} [:int {:min 1}]]
+    [:profile/idle-action {:optional true} IdleAction]
+    [:profile/activity {:optional true} Activity]
+    [:profile/description {:optional true} :string]
+    ;; an isolated run of the section (FUN-D): the run id, the shared compose
+    ;; project it copies, and the generated override appended as the last -f
+    [:profile/run {:optional true} [:re #"^[a-z0-9]{3,40}\z"]]
+    [:profile/base-project {:optional true} [:re #"^[a-z0-9][a-z0-9_-]*$"]]
+    [:profile/override {:optional true} [:string {:min 1}]]
+    ;; G8: top-level volumes of the shared project an isolated run of this
+    ;; preset BORROWS instead of creating its own (declared external, named
+    ;; <shared-project>_<key>, never removed with the run). BUILD CACHES ONLY
+    ;; (Go build/module cache, Maven repository), NEVER a volume that holds
+    ;; state: hive-compose cannot tell a cache from state, so two runs sharing
+    ;; a state volume would not be isolated. Opt-in; a call may only narrow it.
+    [:profile/run-shared-volumes {:optional true} [:vector [:string {:min 1}]]]
+    ;; FUN-D (B): the declared memory budget, in MiB, of an isolated run of
+    ;; this section's whole closure; when present it is the run's admission
+    ;; figure instead of the per-service sum
+    [:profile/run-mem-mb {:optional true} [:int {:min 1}]]]
+   [:fn {:error/message "a profile with :profile/compose? false runs no compose project, so it cannot name :profile/services"}
+    (fn [p] (not (and (false? (:profile/compose? p)) (seq (:profile/services p)))))]])
 
 (def Claim
   "An agent's declaration that it works on a section (or holds a stack run):
@@ -266,14 +274,20 @@
    `kafka:9092` stays right for shared and private instances alike.
    `:tenancy` names the env var a consumer's namespace prefix (topics,
    schemas, buckets) is passed in, so consumers of a shared instance do not
-   cross-talk. `:port` is the container port the service answers on; a
-   consumer needing the capability `:via :toxiproxy` needs it (hc-12, the
-   proxy's upstream is `<service>:<port>`)."
+   cross-talk. `:tenancy :scope` is :consumer (the default, `<run>.<consumer>.`:
+   consumers never see each other's data) or :run (`<run>.`, one prefix for
+   every consumer of the run, for a producer and a consumer of one topic;
+   runs stay isolated); config may write it as a string. `:port` is the
+   container port the service answers on; a consumer needing the capability
+   `:via :toxiproxy` needs it (hc-12, the proxy's upstream is
+   `<service>:<port>`)."
   [:map
    [:service [:string {:min 1}]]
    [:version {:optional true} Version]
    [:env {:optional true} Env]
-   [:tenancy {:optional true} [:map [:env [:string {:min 1}]]]]
+   [:tenancy {:optional true} [:map
+                               [:env [:string {:min 1}]]
+                               [:scope {:optional true} [:enum :consumer :run "consumer" "run"]]]]
    [:port {:optional true} [:int {:min 1 :max 65535}]]
    [:resources {:optional true} Resources]
    [:description {:optional true} :string]])
@@ -535,24 +549,48 @@
   {:run "hive.run" :stack "hive.stack" :instance "hive.instance" :consumer "hive.consumer"})
 
 
+(def GeneratedPath
+  "A path a project's compose file needs but does not contain: something
+   outside the checkout generates it (a build, a fixture dump, a download).
+   `:generated/path` is relative to the project dir (or absolute);
+   `:generated/generator` says what produces it and
+   `:generated/manifest` where that producer is declared, so a preflight can
+   name the fix without ever creating the path itself."
+  [:map
+   [:generated/path [:string {:min 1}]]
+   [:generated/generator {:optional true} [:string {:min 1}]]
+   [:generated/manifest {:optional true} [:string {:min 1}]]])
+
 (def Project
   "Where a compose project lives. Its YAML is the source of truth: sections are
    resolved from its services, native profiles and depends_on. `:project/programs`
    are the host programs its sections start beside their containers.
-   `:project/provides` and `:project/needs` place it in the capability graph."
-  [:map
-   [:project/id [:re #"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"]]
-   [:project/dir [:string {:min 1}]]
-   [:project/files {:optional true} [:vector [:string {:min 1}]]]
-   [:project/name {:optional true} [:re #"^[a-z0-9][a-z0-9_-]*$"]]
-   [:project/programs {:optional true} [:vector Program]]
-   [:project/env {:optional true} Env]
-   [:project/wait? {:optional true} :boolean]
-   [:project/ttl-minutes {:optional true} [:int {:min 1}]]
-   [:project/idle-action {:optional true} IdleAction]
-   [:project/activity {:optional true} Activity]
-   [:project/provides {:optional true} Provides]
-   [:project/needs {:optional true} Needs]])
+   `:project/provides` and `:project/needs` place it in the capability graph.
+   `:project/compose? false` declares a project with no compose file and no
+   services: its section starts only its programs, which then need be one or
+   more and pair with no service (`:program/with`); docker is never called."
+  [:and
+   [:map
+    [:project/id [:re #"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"]]
+    [:project/dir [:string {:min 1}]]
+    [:project/files {:optional true} [:vector [:string {:min 1}]]]
+    [:project/name {:optional true} [:re #"^[a-z0-9][a-z0-9_-]*$"]]
+    [:project/compose? {:optional true} :boolean]
+    [:project/programs {:optional true} [:vector Program]]
+    [:project/env {:optional true} Env]
+    [:project/wait? {:optional true} :boolean]
+    [:project/ttl-minutes {:optional true} [:int {:min 1}]]
+    [:project/idle-action {:optional true} IdleAction]
+    [:project/activity {:optional true} Activity]
+    [:project/generated {:optional true} [:vector GeneratedPath]]
+    [:project/provides {:optional true} Provides]
+    [:project/needs {:optional true} Needs]
+    ;; the footprint its containers take as a stack consumer (admission)
+    [:project/resources {:optional true} Resources]]
+   [:fn {:error/message "a project with :project/compose? false needs one or more :project/programs, none with :program/with"}
+    (fn [p] (or (not (false? (:project/compose? p)))
+                (and (seq (:project/programs p))
+                     (not-any? (comp seq :program/with) (:project/programs p)))))]])
 
 (def CaseStatus
   "How one test case ended in one run, as JUnit XML and TAP report it."
@@ -605,6 +643,7 @@
    [:compose/log-dir [:string {:min 1}]]
    [:compose/timeout-ms [:int {:min 1000}]]
    [:compose/up-timeout-ms [:int {:min 1000}]]
+   [:compose/build-timeout-ms {:optional true} [:int {:min 1000}]]
    [:compose/adopt? :boolean]
    [:compose/programs? :boolean]
    [:compose/swarm? :boolean]
@@ -615,6 +654,7 @@
    [:compose/claim-max-ttl-minutes {:optional true} [:int {:min 1 :max 10080}]]
    [:compose/orphan-ttl-minutes [:int {:min 1}]]
    [:compose/program-grace-ms {:optional true} [:int {:min 0}]]
+   [:compose/strict-params {:optional true} [:enum :refuse :warn]]
    [:compose/history-file {:optional true} [:string {:min 1}]]
    [:compose/flaky {:optional true} FlakyConfig]
    [:compose/stacks {:optional true} [:map-of :string Stack]]
@@ -622,6 +662,9 @@
    [:compose/default-resources {:optional true} Resources]
    [:compose/budget {:optional true} MemSize]
    [:compose/host-reserve {:optional true} MemSize]
+   ;; admission refuses while swap free is under it or load per cpu over it
+   [:compose/min-swap-free {:optional true} MemSize]
+   [:compose/max-load-per-cpu {:optional true} [:and number? [:> 0]]]
    ;; FUN-D M1: how long the reaper keeps an isolated run's volumes after
    ;; ending the run before it removes them (up run=<id>, a claim or a touch
    ;; on a section of the run cancels the removal)

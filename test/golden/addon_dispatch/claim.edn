@@ -1,0 +1,95 @@
+[[{"command" "claim", "profile" "api", "agent" "ling-1"}
+  {:error? false,
+   :body
+   {"profile" "api",
+    "agent" "ling-1",
+    "claims" ["ling-1"],
+    "claim"
+    {"since" 1795367920000,
+     "seen" 1795367920000,
+     "wave?" false,
+     "expires-in-seconds" 1800},
+    "claim-ttl-minutes" 30,
+    "renew"
+    "claim again (or touch) before the claim TTL runs out; release when done",
+    "nrepl"
+    [{"advice"
+      "no shared nREPL runs for /w/shop/api; start it with compose claim (or up) on a shop target instead of starting a private JVM",
+      "compose-project" "shop",
+      "nrepl-port" 7999,
+      "sections" [],
+      "running?" false,
+      "project" "shop",
+      "id" "repl",
+      "nrepl-ready?" false,
+      "dir" "/w/shop/api",
+      "kind" "deps"}],
+    "started"
+    {"profile" "api", "project" "shop", "services" ["api" "db"]}}}]
+ [{"command" "claim", "target" "api", "agent_id" "ling-2"}
+  {:error? false,
+   :body
+   {"nrepl" [],
+    "agent" "ling-2",
+    "claim-ttl-minutes" 30,
+    "profile" "api",
+    "nrepl-not-running" 1,
+    "nrepl-hint"
+    "compose nrepl path=<file> answers the route of a module that does not run",
+    "claim"
+    {"since" 1795367920000,
+     "seen" 1795367920000,
+     "wave?" false,
+     "expires-in-seconds" 1800},
+    "renew"
+    "claim again (or touch) before the claim TTL runs out; release when done",
+    "claims" ["ling-1" "ling-2"],
+    "renewed" {"profile" "api", "services" ["api" "db"]}}}]
+ [{"command" "claim",
+   "target" "api",
+   "agent" "coordinator:x",
+   "note" "gate",
+   "ttl_minutes" "240"}
+  {:error? false,
+   :body
+   {"nrepl" [],
+    "agent" "coordinator:x",
+    "claim-ttl-minutes" 30,
+    "profile" "api",
+    "nrepl-not-running" 1,
+    "nrepl-hint"
+    "compose nrepl path=<file> answers the route of a module that does not run",
+    "claim"
+    {"note" "gate",
+     "since" 1795367920000,
+     "seen" 1795367920000,
+     "wave?" true,
+     "expires-in-seconds" 14400,
+     "until" 1795382320000},
+    "renew"
+    "a wave claim: it holds until :until whether or not its owner stays in the swarm; claim again with ttl_minutes to move it, release when done",
+    "claims" ["coordinator:x" "ling-1" "ling-2"],
+    "renewed" {"profile" "api", "services" ["api" "db"]}}}]
+ [{"command" "claim",
+   "target" "api",
+   "agent" "coordinator:x",
+   "note" "x",
+   "ttl_minutes" 481}
+  {:error? true,
+   :body
+   {"error" "claim-ttl-over-max",
+    "param" "ttl_minutes",
+    "value" 481,
+    "max" 480,
+    "hint"
+    "a wave claim lasts at most 480 minutes (:compose/claim-max-ttl-minutes); claim again before it ends to move it"}}]
+ [{"command" "claim", "target" "api", "agent" "c", "ttl_minutes" "abc"}
+  {:error? true,
+   :body
+   {"error" "invalid-param",
+    "param" "ttl_minutes",
+    "value" "abc",
+    "hint" "a whole number of minutes, at least 1"}}]
+ [{"command" "claim", "target" "stack:nope", "agent" "ling-1"}
+  {:error? true,
+   :body {"error" "unknown-run", "run" "nope", "known" []}}]]

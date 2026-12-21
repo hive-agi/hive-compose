@@ -1,0 +1,47 @@
+[[{"command" "faults", "run" "run1"}
+  {:error? true,
+   :body
+   {"error" "faults-no-toxiproxy",
+    "run" "run1",
+    "known" [],
+    "hint"
+    "the run interposes nothing (no need :via :toxiproxy) or is not up"}}]
+ [{"command" "faults",
+   "run" "run1",
+   "op" "add",
+   "proxy" "a.pg",
+   "toxic"
+   {"type" "latency",
+    "stream" "upstream",
+    "attributes" {"latency" 100}}}
+  {:error? false,
+   :body
+   {"name" "latency_upstream",
+    "type" "latency",
+    "stream" "upstream",
+    "attributes" {"latency" 100}}}]
+ [{"command" "faults", "run" "run1"}
+  {:error? false,
+   :body
+   {"a.pg"
+    {"name" "a.pg",
+     "listen" "toxiproxy-a:5432",
+     "upstream" "upstream-db-pg:5432",
+     "enabled" true,
+     "toxics"
+     [{"name" "latency_upstream",
+       "type" "latency",
+       "stream" "upstream",
+       "attributes" {"latency" 100}}]}}}]
+ [{"command" "faults",
+   "run" "run1",
+   "op" "add",
+   "proxy" "a.pg",
+   "toxic" "latency"}
+  {:error? true,
+   :body
+   {"error" "invalid-param",
+    "param" "toxic",
+    "hint" "an object {type, attributes, stream, toxicity, name}"}}]
+ [{"command" "faults", "run" "run1", "op" "reset"}
+  {:error? false, :body {"reset" true}}]]
