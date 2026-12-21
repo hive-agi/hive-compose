@@ -13,6 +13,7 @@
             [hive-compose.adapter.secrets :as secrets]
             [hive-compose.port :as port]
             [hive-compose.promote.env :as env]
+            [hive-compose.promote.isolated :as isolated]
             [hive-compose.promote.profile :as profile]
             [hive-dsl.result :as r]
             [hive-system.shell.core :as shell]
@@ -30,12 +31,83 @@
 ;; argv
 
 (defn base-argv
-  "`docker compose` addressed at profile `p`: project dir, project name, files
-   and native compose profiles."
+  "`docker compose` addressed at profile `p`: project dir, project name,
+   files, the generated override of an isolated run (`:profile/override`,
+   last) and native compose profiles. A profile with no override gives the
+   argv it always gave."
   [p]
   (-> ["docker" "compose" "--project-directory" (:profile/dir p) "-p" (profile/project p)]
       (into (mapcat (fn [f] ["-f" f])) (:profile/files p))
+      (cond-> (:profile/override p) (into ["-f" (:profile/override p)]))
       (into (mapcat (fn [cp] ["--profile" cp])) (:profile/compose-profiles p))))
+
+(defn model-argv
+  "The merged model of `p`'s project, every native profile enabled, its
+   override applied when it names one (callers computing the override pass
+   `p` without it)."
+  [p]
+  (-> (base-argv (dissoc p :profile/compose-profiles))
+      (into ["--profile" "*" "config" "--format" "json"])))
+
+(declare lines parse-json-rows parse-labels)
+
+(defn image-ls-argv
+  "Every local image as `<repo>:<tag>\\t<full id>\\t<repo>@<digest>`, one a line."
+  []
+  ["docker" "image" "ls" "--no-trunc" "--digests" "--format" "{{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.Repository}}@{{.Digest}}"])
+
+(defn image-ids
+  "{image id} of those of `images` (refs normalised: `docker.io/library/x:t`,
+   a tagless ref as `:latest`, `x@sha256:..` by its repo digest) that
+   `image-ls-argv` output `s` lists."
+  [s images]
+  (let [have (into {} (for [l (lines s)
+                            :let [[ref id dig] (str/split l #"\t" 3)]
+                            :when (seq id)
+                            k [ref dig]
+                            :when (and (seq k) (not (str/includes? k "<none>")))]
+                        [k id]))]
+    (into (sorted-map) (keep (fn [i] (when-let [id (have (isolated/normalize-ref i))] [i id]))) images)))
+
+(defn project-containers-argv
+  "Every container of compose project `cp`, running or not, by label:
+   `<name>\\t<state>` a line."
+  [cp]
+  ["docker" "ps" "-a" "--filter" (str "label=com.docker.compose.project=" cp)
+   "--format" "{{.Names}}\t{{.State}}"])
+
+(defn project-networks-argv
+  "Every network labelled with compose project `cp`, one name a line."
+  [cp]
+  ["docker" "network" "ls" "--filter" (str "label=com.docker.compose.project=" cp) "--format" "{{.Name}}"])
+
+(defn project-ids-argv
+  "Full ids of the running containers of compose project `cp`, by label."
+  [cp]
+  ["docker" "ps" "-q" "--no-trunc" "--filter" (str "label=com.docker.compose.project=" cp)
+   "--filter" "status=running"])
+
+(defn volume-ls-argv
+  "Every volume labelled with compose project `cp`, one JSON object a line."
+  [cp]
+  ["docker" "volume" "ls" "--filter" (str "label=com.docker.compose.project=" cp) "--format" "{{json .}}"])
+
+(defn run-volume-rm-argv
+  "`docker volume rm` of exactly one volume of an isolated run, never -f.
+   (Not `volume-rm-argv`, stack-down's removal of several names.)"
+  [name]
+  ["docker" "volume" "rm" name])
+
+(defn volume-rows
+  "[{:name :labels}] of `volume-ls-argv` output."
+  [s]
+  (vec (sort-by :name (for [row (parse-json-rows s)]
+                        {:name (get row "Name") :labels (parse-labels (get row "Labels"))}))))
+
+(defn in-use?
+  "True when docker refused a `volume rm` because a container uses it."
+  [stderr]
+  (boolean (re-find #"(?i)volume is in use" (str stderr))))
 
 (defn closure-argv [p]
   (-> (base-argv p) (into ["config" "--format" "json"]) (into (:profile/services p))))
@@ -885,6 +957,65 @@
   (-networks-labelled [{:keys [exec timeout-ms]} labels]
     (parsed (run-argv exec (labelled-networks-argv labels) timeout-ms)
             :compose/unparseable labelled-networks)))
+
+(extend-type CliEngine
+  port/IIsolatedRuns
+  (-model [{:keys [exec timeout-ms]} p]
+    (parsed (run exec p (model-argv p) timeout-ms) :compose/unparseable json/read-str))
+  (-run-image-ids [{:keys [exec timeout-ms]} images]
+    (if (empty? images)
+      (r/ok {})
+      (r/map-ok (run-argv exec (image-ls-argv) timeout-ms) #(image-ids % images))))
+  ;; By label: no compose file is loaded; one inspect gives ports and images.
+  (-run-facts [{:keys [exec timeout-ms]} p]
+    (r/let-ok [ids (r/map-ok (run-argv exec (project-ids-argv (profile/project p)) timeout-ms) lines)]
+      ;; m10: one inspect per container, so one that exits between ps and
+      ;; inspect ("No such object") drops out instead of failing the row
+      (let [rows (into [] (mapcat (fn [id]
+                                    (let [x (run-argv exec (inspect-argv [id]) timeout-ms)]
+                                      (if (r/ok? x) (try (parse-json-rows (:ok x)) (catch Exception _ [])) []))))
+                       ids)]
+        (r/ok (isolated/container-facts rows)))))
+  (-run-volumes [{:keys [exec timeout-ms]} cp]
+    (parsed (run-argv exec (volume-ls-argv cp) timeout-ms) :compose/unparseable volume-rows))
+  ;; R3-M3: a run whose compose files are gone, cleaned up by its project
+  ;; LABEL alone: stopped containers `docker rm` (never -f, a running one is
+  ;; kept), then its networks `docker network rm`. No volume is touched.
+  (-remove-run-leftovers! [{:keys [exec timeout-ms]} cp]
+    (r/let-ok [rows (r/map-ok (run-argv exec (project-containers-argv cp) timeout-ms) lines)
+               nets (r/map-ok (run-argv exec (project-networks-argv cp) timeout-ms) lines)]
+      (let [parsed (for [l rows :let [[nm state] (str/split l #"\t" 2)] :when (seq nm)] [nm state])
+            running (vec (for [[nm st] parsed :when (= "running" st)] nm))
+            gone (reduce (fn [acc [nm st]]
+                           (if (= "running" st)
+                             acc
+                             (let [x (run-argv exec (rm-containers-argv [nm]) timeout-ms)]
+                               (if (r/ok? x) (update acc :containers conj nm)
+                                   (update acc :kept conj {:name nm :reason :failed})))))
+                         {:containers [] :networks [] :kept (mapv (fn [n] {:name n :reason :running}) running)}
+                         parsed)]
+        (r/ok (if (seq running)
+                gone
+                (reduce (fn [acc n]
+                          (let [x (run-argv exec (network-rm-argv n) timeout-ms)]
+                            (if (r/ok? x) (update acc :networks conj n)
+                                (update acc :kept conj {:name n :reason :failed}))))
+                        gone nets))))))
+  ;; The isolated run's volume-removing call (see the port's docstring): exact
+  ;; names, one `docker volume rm` each, never -f, never a prune or a `down -v`.
+  (-remove-run-volumes! [{:keys [exec timeout-ms]} names]
+    (r/ok (reduce (fn [acc nm]
+                    (let [res (exec (run-volume-rm-argv nm) {:timeout-ms timeout-ms})
+                          {:keys [exit stderr]} (:ok res)]
+                      (cond
+                        (and (r/ok? res) (zero? exit)) (update acc :removed conj nm)
+                        ;; m5: already gone (another pass removed it): not an error
+                        (and (r/ok? res) (re-find #"(?i)no such volume" (str stderr))) (update acc :gone (fnil conj []) nm)
+                        (and (r/ok? res) (in-use? stderr)) (update acc :kept conj {:name nm :reason :in-use})
+                        :else (update acc :kept conj {:name nm :reason :failed
+                                                      :stderr (clip (str (or stderr (:message res))))}))))
+                  {:removed [] :kept []}
+                  (distinct names)))))
 
 ;; ---------------------------------------------------------------------------
 ;; builds (IImageBuilder): the same base argv as up/restart, so a build runs

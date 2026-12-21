@@ -14,6 +14,7 @@
             [hive-compose.pipeline.build :as build]
             [hive-compose.pipeline.faults :as faults]
             [hive-compose.pipeline.flaky :as flaky]
+            [hive-compose.pipeline.isolated :as isolated]
             [hive-compose.pipeline.ops :as ops]
             [hive-compose.pipeline.orphans :as orphans]
             [hive-compose.pipeline.ownership :as ownership]
@@ -25,6 +26,7 @@
             [hive-compose.promote.build :as build-law]
             [hive-compose.promote.config :as config]
             [hive-compose.promote.env :as env]
+            [hive-compose.promote.isolated :as iso-model]
             [hive-compose.promote.profile :as profile]
             [hive-compose.promote.target :as target]
             [hive-compose.schema :as schema]
@@ -145,10 +147,43 @@
                  (and (string? l) (re-matches #"\d+" l)) (Long/parseLong l)
                  :else 20))))
 
-(defn- subject-call
-  "The section a call names: {:target :id}."
+(defn isolated-opts
+  "Result<{:run :ports :shared-volumes}> when the call asks for an isolated
+   run (isolated=true, or run=<id> on up/switch), else nil."
   [params]
-  {:target (str-param params "target") :id (str-param params "profile")})
+  (let [run (str-param params "run")
+        iso? (flag params "isolated")
+        shared (param params "shared_volumes")]
+    (when (or iso? run)
+      (cond
+        (and shared (not (sequential? shared)))
+        (r/err :compose/invalid-param {:param "shared_volumes" :hint "a list of volume keys"})
+        :else
+        (let [ports (iso-model/port-policy (param params "ports"))]
+          (if (and ports (schema/explain schema/PortPolicy ports))
+            (r/err :compose/invalid-param {:param "ports" :problems (schema/explain schema/PortPolicy ports)
+                                           :hint "\"strip\" | \"ephemeral\" | \"keep\" | {\"offset\": n} | {\"publish\": {svc {port host}}}"})
+            (r/ok (cond-> {}
+                    run (assoc :run run)
+                    ports (assoc :ports ports)
+                    shared (assoc :shared-volumes (mapv str shared))))))))))
+
+(defn- subject-call
+  "The section a call names: {:target :id}. With run=<R> it is a section of
+   isolated run R, the active entry <id>@R: profile=X run=R names X@R and
+   target=T run=R the section T names, @R. up and switch start or join a run
+   rather than address one of its sections: they never pass run here."
+  [params]
+  (let [run (str-param params "run")
+        id (str-param params "profile")
+        tgt (str-param params "target")]
+    (if-not run
+      {:target tgt :id id}
+      {:target nil
+       :id (or (some-> id (iso-model/section-id run))
+               (when tgt
+                 (let [{:keys [project names]} (target/parse tgt)]
+                   (when project (iso-model/section-id (target/section-id project names) run)))))})))
 
 ;; ---------------------------------------------------------------------------
 ;; guards: named higher-order functions
@@ -202,7 +237,9 @@
 ;; handlers: [env params] -> Result
 
 (defn- status [{:keys [ctx state]} _]
-  (r/ok (cond-> (assoc (ops/status ctx) :last-pass (:last-pass state))
+  (r/ok (cond-> (merge (assoc (ops/status ctx) :last-pass (:last-pass state))
+                       ;; isolated runs (FUN-D): ports, images, config-digest, volumes
+                       (let [s (isolated/status ctx)] (when (seq (:runs s)) s)))
           ;; a build outlives a caller's timeout: say what still runs
           (seq (build/running)) (assoc :builds (build/running))
           (:api state) (assoc :api (:api state)))))
@@ -214,25 +251,65 @@
     (announced ctx (on-effective ctx params
                                  (fn [p _ _] (guard ctx params p :up false #(start! ctx p)))))))
 
+(defn- up
+  "An isolated up (isolated=true, or run=<id>) starts from the same
+   effective inputs a plain up would (remembered call env, holding section)
+   and only then becomes the run's section <id>@<run>, in its own compose
+   project: it is never a holder of the shared project's services, nor the
+   other way round. Its run= names the run it starts or joins, so the
+   subject is resolved without it."
+  [{:keys [ctx] :as env} params]
+  (let [base (dissoc params "run" :run)]
+    (if-let [iopts (isolated-opts params)]
+      (r/bind iopts
+              (fn [io]
+                (on-effective ctx base
+                              (fn [p _ _]
+                                (if (flag params "dry_run")
+                                  (isolated/plan ctx p io)
+                                  (orphans/guarded ctx p (flag params orphans/override-param)
+                                                   #(isolated/up! ctx p io)))))))
+      (if (flag params "dry_run")
+        ;; M4: a plain up has no plan mode; never run it for real
+        (r/err :compose/invalid-param {:param "dry_run" :hint "dry_run plans an isolated run: add isolated=true or run=<id>"})
+        ((starting ops/up-profile!) env base)))))
+
+(defn- switch [env params]
+  (if (isolated-opts params)
+    (r/err :compose/invalid-param {:param "run" :hint "an isolated run has no current section: use up run=<id>"})
+    ((starting ops/switch-profile!) env params)))
+
+(def ^:private run-kept-hint
+  "the run's volumes are kept: up profile=<id> run=<run> revives it on them; down run=<run> volumes=true removes them")
+
 (defn- claim-section
   "A claim on a section: adopt and start use the inputs an up would
-   (remembered call env, holding section); the start passes up's guards."
+   (remembered call env, holding section); the start passes up's guards. A
+   claim on an isolated run's section cancels a pending volume removal."
   [ctx params o p0]
-  (r/let-ok [{p :profile} (ops/effective-subject
-                           ctx (ops/claim-call ctx p0 (str-param params "target") (str-param params "profile")))]
-    (swarm/claim! ctx p (agent-param params)
-                  (assoc o :start! #(guard ctx params p :up false (fn [] (ops/up-profile! ctx p)))))))
+  (isolated/cancel-due! ctx (:profile/id p0))
+  (let [{:keys [target id]} (subject-call params)]
+    (r/let-ok [{p :profile} (ops/effective-subject ctx (ops/claim-call ctx p0 target id))]
+      (swarm/claim! ctx p (agent-param params)
+                    (assoc o :start! #(guard ctx params p :up false (fn [] (ops/up-profile! ctx p))))))))
 
 (defn- claim [{:keys [ctx]} params]
   (r/bind (claim-opts params)
           (fn [o]
-            (if-let [run (stacks/claim-run (str-param params "target"))]
-              (stacks/claim! ctx run (agent-param params) o)
-              (on-section ctx params #(claim-section ctx params o %))))))
+            (let [run (str-param params "run")]
+              (cond
+                (stacks/claim-run (:target (subject-call params)))
+                (stacks/claim! ctx (stacks/claim-run (:target (subject-call params))) (agent-param params) o)
+                ;; R2-M1: a run marked for volume removal has no section left
+                ;; to resolve: the claim keeps its data by run id, first
+                (and run (isolated/cancel-run-due! ctx run))
+                (r/ok {:run run :mark-cancelled true :hint run-kept-hint})
+                :else
+                (on-section ctx params #(claim-section ctx params o %)))))))
 
 (defn- release [{:keys [ctx]} params]
   (let [opts {:stop? (flag params "stop")}]
-    (if-let [run (stacks/claim-run (str-param params "target"))]
+    (if-let [run (stacks/claim-run (:target (subject-call params)))]
       (stacks/release-claim! ctx run (agent-param params) opts)
       (on-section ctx params #(swarm/release-claim! ctx % (agent-param params) opts)))))
 
@@ -274,10 +351,40 @@
                     res))))
 
 (defn- touch [{:keys [ctx]} params]
-  (let [{:keys [target id]} (subject-call params)]
-    (if (or target id)
-      (on-subject ctx params #(ops/touch! ctx (:profile/id %)))
-      (ops/touch-all! ctx (str-param params "project")))))
+  (let [run (str-param params "run")
+        {:keys [target id]} (subject-call params)]
+    (cond
+      ;; R2-M1: a marked run is kept by run id, before any section lookup
+      (and run (isolated/cancel-run-due! ctx run))
+      (r/ok {:run run :mark-cancelled true :hint run-kept-hint})
+      ;; a run= with nothing else never falls through to touching every section
+      (and run (nil? id) (nil? target))
+      (r/err :compose/unknown-run {:run run :hint "touch run=<id> needs profile= or target= of a section of it"})
+      (or target id)
+      (on-subject ctx params #(do (isolated/cancel-due! ctx (:profile/id %))
+                                  (ops/touch! ctx (:profile/id %))))
+      :else (ops/touch-all! ctx (str-param params "project")))))
+
+(defn- down
+  "down run=<id> alone takes the whole isolated run down (volumes=true also
+   removes the volumes it created); otherwise the named section. The run's
+   LAST section taken down ends the run, its volumes kept and unmarked (N1:
+   only volumes=true removes them)."
+  [{:keys [ctx]} params]
+  (let [run (str-param params "run")]
+    (cond
+      (and run (nil? (:id (subject-call params))))
+      (isolated/down-run! ctx run (boolean (flag params "volumes"))
+                          {:agent (agent-param params)
+                           :allow-shared? (boolean (flag params ownership/override-param))})
+      (flag params "volumes")
+      (r/err :compose/invalid-param {:param "volumes" :hint "volumes=true needs run=<id> alone (an isolated run)"})
+      :else
+      (on-subject ctx params
+                  (fn [p] (r/map-ok (ops/down-profile! ctx p :down)
+                                    (fn [res] (if-let [row (isolated/end-if-empty! ctx (:profile/id p))]
+                                                (assoc res :run-ended row)
+                                                res))))))))
 
 (defn- on-subject-verb
   "A verb that runs `f` [ctx p] on the section the call names."
@@ -311,15 +418,17 @@
     :verb/run (with-ctx ops/programs)}
    {:verb/name "up"
     :verb/help "start a section alongside the others; refused while processes of a dead docker daemon hold its volumes or ports. target|profile; no_deps (only the named services), wait (until healthy), env {VAR value | VAR {\"pass\": path}}, allow_orphans (go ahead anyway); refused when another live section holds a service it would recreate (other compose files, dir or env), naming the section and its agents, unless allow_shared"
-    :verb/run (starting ops/up-profile!)}
+    :verb/run up}
    {:verb/name "switch"
     :verb/help "make a section current, stopping what only the previous one needed. same params as up"
-    :verb/run (starting ops/switch-profile!)}
+    :verb/run switch}
    {:verb/name "down"
     :verb/help "remove a section's containers (never volumes), keeping what other sections need; :kept names those and :note says when nothing was removed. target|profile"
-    :verb/run (on-subject-verb #(ops/down-profile! %1 %2 :down))}
+    :verb/run down}
    {:verb/name "stop"
     :verb/help "stop a section's containers, keeping what other sections need; :kept names those and :note says when nothing was stopped. target|profile"
+    ;; R3-M1: stop keeps containers; an isolated section stays active and
+    ;; its run is never ended by a stop
     :verb/run (on-subject-verb #(ops/down-profile! %1 %2 :stop))}
    {:verb/name "restart"
     :verb/help "restart a section's services in place even when other sections need them; recreate=true recreates the containers (never their depends_on), refused when another live section holds one of them unless allow_shared. A target runs from the section holding its services (its dir, files and env); a recreate's env is remembered by that WHOLE section, so its other services that read a var get it at their next up. target|profile; env; allow_orphans; allow_shared"

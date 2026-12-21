@@ -24,6 +24,7 @@
             [hive-compose.boundary.files :as files]
             [hive-compose.boundary.history :as history]
             [hive-compose.pipeline.flaky :as flaky]
+            [hive-compose.pipeline.isolated :as isolated]
             [hive-compose.pipeline.ops :as ops]
             [hive-compose.pipeline.stacks :as stacks]
             [hive-compose.adapter.tempo :as tempo]
@@ -171,7 +172,7 @@
    state file (`files/sync-state!`) and `:sync!` does the same from the reaper,
    so an instance sharing the file through a hot remount loses nothing."
   [cfg settings persisted]
-  (let [st (merge {:active {} :current nil} (select-keys persisted [:active :current :stacks :preexisting :section-tombstones]))
+  (let [st (merge {:active {} :current nil} (select-keys persisted [:active :current :stacks :preexisting :section-tombstones :runs :reaper-at]))
         state (atom st)
         base (atom st)
         sync! #(files/sync-state! (:compose/state-file settings) base state)]
@@ -215,6 +216,39 @@
 ;; ---------------------------------------------------------------------------
 ;; reaper
 
+(defn- reaper-clock!
+  "Usage pass `observed`, marked :clock-jump? (with :reaper-prev-at) when it
+   cannot be trusted to judge claims, after recording this pass's time.
+   R2-M2: a pass far later than the previous one (a clock step, a suspend)
+   judges every claim stale: a doubtful pass. R3-M2: the previous pass time
+   is PERSISTED (:reaper-at in the state file), so an outage of hive-mcp
+   counts as a jump too; a pass with no previous time (a first start, a lost
+   state) is doubtful as well: it only records the time."
+  [ctx observed]
+  (let [now ((:now ctx))
+        prev (:reaper-at @(:state ctx))]
+    (swap! (:state ctx) assoc :reaper-at now)
+    (when-let [save! (:save! ctx)]
+      (save! (select-keys @(:state ctx) [:active :current :stacks :preexisting :stack-tombstones
+                                         :section-tombstones :runs :reaper-at])))
+    (cond-> observed
+      (or (nil? prev) (isolated/clock-jump? (:settings ctx) prev now))
+      (assoc :clock-jump? true :reaper-prev-at prev))))
+
+(defn- reap-runs!
+  "The section reaper's pass `reaped`, with the isolated runs' part of it: an
+   isolated run whose last section was just reaped ends, and its own volumes
+   go with it (Pedro, 2026-11-23). Step 2 first: volumes whose grace ran out
+   on an EARLIER pass (:runs-swept); then the runs ended now (:runs-ended)."
+  [ctx reaped observed]
+  (let [runs-swept (isolated/sweep-due! ctx observed)
+        _ (isolated/note-observed! ctx observed)
+        runs-ended (into (isolated/after-reap! ctx (:reaped reaped) observed)
+                         (isolated/end-orphans! ctx observed))]
+    (cond-> reaped
+      (seq runs-ended) (assoc :runs-ended runs-ended)
+      (seq runs-swept) (assoc :runs-swept runs-swept))))
+
 (defn tick!
   "One reaper pass on the calling thread: adopt once, then reap. Answers the
    pass, or {:skipped ..} when not active or a pass is running."
@@ -228,9 +262,10 @@
         (let [_ (when-let [sync! (:sync! ctx)] (sync!))
               adopted (when (and (not adopted?) (get-in ctx [:settings :compose/adopt?]))
                         (ops/adopt! ctx))
-              observed (swarm/observe! ctx)
-              reaped (ops/reap! ctx)
-              _ (swarm/announce-reaped! ctx (:reaped reaped))
+              observed (reaper-clock! ctx (swarm/observe! ctx))
+              sections (ops/reap! ctx)
+              _ (swarm/announce-reaped! ctx (:reaped sections))
+              reaped (reap-runs! ctx sections observed)
               stack-runs (:reaped (stacks/reap! ctx))
               pass (cond-> (assoc reaped :observed observed)
                      (seq adopted) (assoc :adopted adopted)
@@ -346,7 +381,7 @@
    "wait" {:type "boolean" :description "[up|switch|stack-up|test] wait until the started services are healthy (stack-up and test: default true)"}
    "recreate" {:type "boolean" :description "[restart] recreate the containers (up --force-recreate --no-deps) instead of restarting them in place"}
    "allow_orphans" {:type "boolean" :description "[up|switch|restart|claim] go ahead although processes a dead docker daemon left running still hold the section's volumes or ports (refused by default, naming them)"}
-   "allow_shared" {:type "boolean" :description "[up|switch|restart|claim] recreate a service another live section holds (refused by default, naming the holder section and its agents)"}
+   "allow_shared" {:type "boolean" :description "[up|switch|restart|claim|down] recreate a service another live section holds (refused by default, naming the holder section and its agents); down run=<id> volumes=true: remove the run's volumes although another agent claims a section of it"}
    "env" {:type "object" :description "[up|switch|restart|build] extra environment for compose interpolation, e.g. {\"HOST_GATEWAY_IP\": \"192.168.1.5\"}; a value {\"pass\": \"<store path>\"} is read from pass when the containers are created (or, for build, when the build runs: a secret interpolated into a build arg stays in the image history), and shown only as pass:<path>. The section remembers it for later up/restart/reaper passes (status call-env-keys); a null value (\"VAR\": null) forgets VAR (a no-op when not remembered); a reload that changes VAR's declared value forgets it too"}
    "services" {:type "string" :description "[build] the services to build, a,b (default every service of the section's closure that declares build:); each must be in the section and declare build:"}
    "no_cache" {:type "boolean" :description "[build] build without the layer cache (--no-cache)"}
@@ -354,26 +389,47 @@
    "project" {:type "string" :description "[targets] scope the listing to these configured projects (A,B; default every one: a scoped call never reads a project it was not asked about); [touch] with no target: only the sections of this project; [nrepl] only this project's routes; [flaky] only runs against this project"}
    "suite" {:type "string" :description "[flaky] only cases of this suite"}
    "limit" {:type "integer" :description "[flaky] how many ranked cases (default 20)"}
-   "agent" {:type "string" :description "[claim|release] the agent claiming; defaults to the caller's agent_id"}
+   "agent" {:type "string" :description "[claim|release] the agent claiming; defaults to the caller's agent_id. [down] with run=<id> volumes=true: the caller, whose own claims on the run do not block"}
    "note" {:type "string" :description "[claim] what the agent works on (required with ttl_minutes)"}
    "ttl_minutes" {:type "integer" :description "[claim] make it a WAVE claim: live for this many minutes (at most :compose/claim-max-ttl-minutes, default 480) whether or not the owner (an agent or a coordinator, agent=coordinator:..) stays in the swarm; claim again to move its end, release to end it now"}
-   "volumes" {:type "boolean" :description "[stack-down] also remove the named volumes of the run's own consumer compose projects (never a provider's); without it they are named under kept-volumes"}
+   "volumes" {:type "boolean" :description "[stack-down] also remove the named volumes of the run's own consumer compose projects (never a provider's); without it they are named under kept-volumes. [down] with run=<id> alone: also remove the volumes the isolated run created (default false: kept, listed as stale-run-volumes); the reaper does it too when it reaps an isolated run"}
    "stop" {:type "boolean" :description "[release] stop the section now when no claim is left (what other sections need stays up)"}
    "path" {:type "string" :description "[nrepl] a file or directory: answers the shared nREPL that drives it"}
    "tail" {:type "integer" :description "[logs] lines per service (default 100)"}
    "stack" {:type "string" :description "[stack-up|stack-down|stack-status|plan] stack id under :compose/stacks"}
    "test" {:type "string" :description "[why] the failed test: a case id (orders.place_boom_order) or <suite>/<project>/<case>"}
-   "run" {:type "string" :description "[stack-up|stack-down|stack-status|plan|faults|why|test] the stack run id, ^[a-z0-9]{3,40}$ (stack-up default <stack><6 hex>, test default test<6 hex>); claim/release a run with target=stack:<run>"}
+   "run" {:type "string" :description "[stack-up|stack-down|stack-status|plan|faults|why|test] the stack run id, ^[a-z0-9]{3,40}$ (stack-up default <stack><6 hex>, test default test<6 hex>); claim/release a run with target=stack:<run>. [up|down|stop|restart|touch|ps|logs|claim|release] an ISOLATED run: up joins (or starts) run <id> as compose project <project>-<run>; the others address the section <id>@<run>; down run=<id> alone takes the whole run down"}
+   "isolated" {:type "boolean" :description "[up] start the section in a new isolated run (a private copy of its compose project under -p <project>-<run>: no container_name, host ports per `ports`, fresh volumes of its own, the shared project's images pinned by id, never built); the answer names the run id"}
+   "ports" {:type ["string" "object"] :description "[up] host ports of an isolated run, fixed at its first up: \"strip\" (default, none), \"ephemeral\" (127.0.0.1, docker picks; no HIVE_PORT_<SVC>_<PORT> vars then), \"keep\", {\"offset\": n} (each published port p as p+n), {\"publish\": {svc {port host}}}. status answers the host port per service and container port"}
+   "shared_volumes" {:type "array" :description "[up] narrow the preset's :profile/run-shared-volumes: volumes an isolated run borrows from the shared project. BUILD CACHES ONLY (Go build/module cache, Maven repository), never a volume holding state; never removed with the run"}
    "suites" {:type "string" :description "[test] suite ids under :compose/suites, X,Y (default all)"}
    "projects" {:type "string" :description "[test] projects under test, A,B (default every project a selected suite applies to)"}
    "keep_up" {:type "boolean" :description "[test] keep the stack up even when every cell passed (a failed matrix always stays up)"}
-   "dry_run" {:type "boolean" :description "[test|adopt] test: answer the matrix, the stack plan and every runner spec; start nothing. adopt: answer what would be adopted; change no state"}
+   "dry_run" {:type "boolean" :description "[test|adopt] test: answer the matrix, the stack plan and every runner spec; start nothing. adopt: answer what would be adopted; change no state. [up] with isolated/run: plan only, no side effect: the override, ports, pinned images and the memory admission (need-mb, free-mb, verdict, and on refusal which sections would have to stop)"}
    "variants" {:type "string" :description "[test] only these env variants of the suites that declare :suite/variants, a,b (default every variant); each selected suite with variants must declare every named one, else refused; a suite without variants runs once. The variant env reaches the suite RUNNER only, never the stack's consumers (no restart or re-env per variant)"}
    "skip_fails" {:type "boolean" :description "[test] a skipped case fails its cell (the case stays skipped in the report); default each suite's :suite/skip-fails?, else false"}
    "all" {:type "boolean" :description "[test] run the whole matrix (every suite against every project its suites apply to) when neither suites nor projects is given; without it such a call is refused, naming what it would run (dry_run plans it anyway)"}
    "op" {:type "string" :enum ["add" "remove" "reset" "list"] :description "[faults] what to do (default list)"}
    "proxy" {:type "string" :description "[faults] proxy name <consumer>.<capability>"}
    "toxic" {:type "object" :description "[faults] {type, attributes, stream, toxicity, name}: type latency|timeout|bandwidth|reset_peer|slow_close|limit_data|slicer"}})
+
+(def ^:private isolated-runs-help
+  "The ISOLATED RUNS paragraph of the tool description (FUN-D)."
+  (str "ISOLATED RUNS: up isolated=true (or run=<id> to join one) starts a section as a private copy "
+       "of its compose project (-p <project>-<run>, override: no container_name, host ports per ports=, "
+       "images of the shared project pinned by id, fresh volumes); several sections of one run share one "
+       "project. Every compose call of a run gets HIVE_RUN, HIVE_RUN_PROJECT, HIVE_PORT_OFFSET and "
+       "HIVE_PORT_<SERVICE>_<PORT> (none of the latter under ports=ephemeral: unknown before up); a call env "
+       "naming one is refused. status answers runs with ports, images, config-digest and volumes. "
+       "down run=<id> ends a run keeping its volumes; volumes=true removes only the volumes that run created "
+       "(labelled hive.compose.run/hive.compose.base by its override), refused while another agent claims a "
+       "section of the run unless allow_shared. When the reaper reaps a run's last section it only MARKS the "
+       "volumes for removal after :compose/run-volumes-grace-minutes (default 60, status :stale-run-volumes "
+       ":due-at); up run=<id>, a claim or a touch on its sections in that time keeps the data. A run must own "
+       "its compose project: a project <project>-<run> that already exists is refused. A BIND mount is shared "
+       "with the host and with the shared project (status :binds); an external volume is refused unless named in "
+       ":profile/run-shared-volumes. :profile/run-shared-volumes borrows volumes of the shared "
+       "project: BUILD CACHES ONLY, never a volume holding state. up dry_run=true answers the memory admission. "))
 
 (defn tool [a]
   {:name "compose"
@@ -401,6 +457,7 @@
                      "BUILD: build target=<project/name>|profile=<id> [services=a,b] [no_cache] [pull] builds the section's images with its effective compose inputs under its compose project name (tags <project>-<service>, never <checkout-dir>-<service>); it recreates nothing itself, but the next up of a section holding a rebuilt service recreates it, so it names those sections and their agents, and an up by a non-sole holder of a rebuilt service is refused unless allow_shared. "
                      "STACKS: stack-up stack=<id> runs a stack of capability consumers (shared deps once, opt-outs private, "
                      "each consumer on its own view network, health-gated); stack-down, stack-status, plan; claim target=stack:<run>. "
+                     isolated-runs-help
                      "SUITES: test suites=X,Y projects=A,B runs the suite x project matrix on one union stack and answers per-cell verdicts from exit code and JUnit/TAP; a failed matrix stays up for inspection. "
                      "test with neither suites nor projects is refused unless all=true. "
                      "STRICT PARAMS: a param a command does not take refuses the call before anything runs "
