@@ -31,7 +31,7 @@
                       "ports" [{"target" 8080 "published" "18090" "protocol" "tcp"}]
                       "volumes" [{"type" "volume" "source" "go_cache" "target" "/c"}]}
                "worker" {"image" "busybox"}}
-   "volumes" {"pgdata" {"name" "dc_pgdata"} "go_cache" {"name" "dc_go_cache"} "ledger" {"name" "ledger-fixed"}
+   "volumes" {"pgdata" {} "go_cache" {} "ledger" {"name" "ledger-fixed"}
               "ext" {"name" "ext" "external" true}}})
 
 (defn- tmp-dir []

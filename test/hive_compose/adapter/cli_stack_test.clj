@@ -60,7 +60,17 @@
                                  "environment" {"HIVE_RUN_ID" nil}}}
             "networks" {"hive-shop-3f9a1c-web" {"external" true "name" "hive-shop-3f9a1c-web"}}}
            doc))
-    (is (= doc (json/read-str (cli/override-json spec))) "JSON round-trips; null keeps values out of the file")))
+    (is (= doc (json/read-str (cli/override-json spec))) "JSON round-trips; null keeps values out of the file")
+    (is (= {"data" {"labels" {"hive.compose.run" "r1a"}}}
+           (get (cli/override-doc (assoc spec :volume-labels {"data" {"hive.compose.run" "r1a"}})) "volumes")))))
+
+(deftest what-docker-says-of-a-volume
+  (is (= ["docker" "volume" "inspect" "--format" "{{json .}}" "a" "b"] (cli/volume-inspect-argv ["a" "b"])))
+  (is (= {"a" {:labels {"k" "x,y=z"} :created-at 1800000000000}
+          "b" {:labels {}}}
+         (cli/volume-facts (str "{\"Name\":\"a\",\"CreatedAt\":\"2027-01-15T05:00:00-03:00\",\"Labels\":{\"k\":\"x,y=z\"}}\n"
+                                "{\"Name\":\"b\",\"CreatedAt\":\"\",\"Labels\":null}\n")))
+      "labels are read whole, and a volume with no readable time has none"))
 
 (deftest parsing
   (is (= {"a" "1" "b" "x=y"} (cli/parse-labels "a=1,b=x=y")))

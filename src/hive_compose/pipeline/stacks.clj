@@ -12,14 +12,15 @@
                    shared instances from them), then instances in reverse
                    start order releasing only what no other live run, active
                    section, or the world before this run keeps (hc-4
-                   instance-release). Never volumes.
+                   instance-release). Volumes only when asked, and only
+                   those the run made (pipeline.stack-volumes).
      stack-status  what each run's containers are doing now.
      plan          hc-4 plan-diff of a stack against what runs.
      reap!         takes down idle, unclaimed runs, as the reaper does sections.
      claim!/release-claim!  agents hold a run (`target=stack:<run>`).
 
    Runs persist under `:stacks {run entry}` in the state, beside `:active`.
-   An entry: {:stack/id :run :started-at :last-touch :plan StackPlan
+   An entry: {:stack/id :run :token :started-at :last-touch :plan StackPlan
    :networks [name] :consumers {consumer {:compose-project :services}}
    :status :up|:partial :claims {agent Claim} :orphaned-at ms}. What ran
    before the runs is global, not per run: `:preexisting {provider-project
@@ -49,7 +50,8 @@
             [hive-compose.schema :as schema]
             [hive-dsl.result :as r]
             [malli.core :as m]
-            [hive-compose.promote.hostports :as hostports])
+            [hive-compose.promote.hostports :as hostports]
+            [hive-compose.pipeline.stack-volumes :as stack-volumes])
   (:import (java.security SecureRandom)))
 
 ;; SPDX-License-Identifier: MIT
@@ -470,10 +472,13 @@
   (persist! ctx))
 
 (defn- up-instance!
-  "Result<row>: instance `ip` up (waited and gated when `wait?`) and joined
-   to each of its consumers' view networks under its aliases."
-  [ctx engine ip wait? budget]
+  "Result<row>: instance `ip` of `run` (`start-run!`'s) up (waited and gated
+   when `:wait?`) and joined to each of its consumers' view networks under
+   its aliases."
+  [ctx engine {:keys [wait? budget] :as run} ip]
   (let [spec (cond-> (run/instance-spec (:settings ctx) ip wait?)
+               (not (:instance/share? ip))
+               (stack-volumes/labelled engine run (stack/project-compose-name (project-of ctx (:instance/provider ip))))
                (and wait? (wait-timeout-s ctx)) (assoc :wait-timeout-s (wait-timeout-s ctx))
                true (run/with-overrides (instance-caps-overrides ctx engine budget ip)))
         iid (:instance/id ip)]
@@ -503,8 +508,9 @@
         (conj wiring/run-id-var wiring/resource-attributes-var))))
 
 (defn- up-consumer!
-  "Result<row>: consumer `c` up once every instance it binds is ready."
-  [ctx engine sp ws c wait?]
+  "Result<row>: consumer `c` of `run` (`start-run!`'s) up once every instance
+   it binds is ready."
+  [ctx engine {:keys [sp ws wait?] :as run} c]
   (let [settings (:settings ctx)
         cp (get-in sp [:stack/consumers c])
         w (get ws c)
@@ -519,10 +525,11 @@
                                                             (:consumer/provider-of cp))))
                ;; each compose service is its own OTel service, the consumer a
                ;; resource attribute (friction 20261123121827-2fe9f59b)
-               _ (port/-up-project! engine (run/with-overrides
-                                            (run/consumer-spec settings (:stack/run sp) (:stack/id sp) c services w
-                                                               (injected-vars settings c w) wait?)
-                                            (run/otel-service-overrides c services (:wiring/env w))))]
+               _ (port/-up-project! engine
+                                    (-> (run/consumer-spec settings (:stack/run sp) (:stack/id sp) c services w
+                                                           (injected-vars settings c w) wait?)
+                                        (stack-volumes/labelled engine run (stack/project-compose-name proj))
+                                        (run/with-overrides (run/otel-service-overrides c services (:wiring/env w)))))]
       (r/ok {:consumer c :network (:wiring/network w)
              :compose-project (run/consumer-compose-project settings c (:stack/run sp))
              :services services}))))
@@ -588,13 +595,13 @@
   "Result<row>: container consumer `c` of run `rid` up, as step
    `consumer <c>`. Recorded BEFORE its up: a failed up leaves containers that
    stack-down must still remove. `run` is `start-run!`'s."
-  [ctx engine {:keys [rid sp ws wait?]} c]
+  [ctx engine {:keys [rid] :as run} c]
   (step! ctx rid (str "consumer " c)
          (fn []
            (record! ctx rid #(assoc-in % [:consumers c]
                                        {:compose-project (run/consumer-compose-project
                                                           (:settings ctx) c rid)}))
-           (r/map-ok (up-consumer! ctx engine sp ws c wait?)
+           (r/map-ok (up-consumer! ctx engine run c)
                      (fn [row] (record! ctx rid #(assoc-in % [:consumers c]
                                                            (select-keys row [:compose-project :services])))
                        row)))))
@@ -604,13 +611,13 @@
    `rid` of `stack-id` (plan `sp`, wirings `ws`) started: its view networks,
    its instances in start order, then its container consumers, each a step
    a stack-down may cancel before it begins."
-  [ctx engine {:keys [rid stack-id sp wait? budget] :as run}]
+  [ctx engine {:keys [rid stack-id sp] :as run}]
   (let [consumers (vec (filter run/container-consumer? (keys (:stack/consumers sp))))]
     (r/let-ok [nets (all-ok #(port/-network-create! engine % (stack/labels rid stack-id))
                             (:stack/networks sp))
                instances (all-ok (fn [{:step/keys [id]}]
                                    (step! ctx rid (str "instance " id)
-                                          #(up-instance! ctx engine (get-in sp [:stack/instances id]) wait? budget)))
+                                          #(up-instance! ctx engine run (get-in sp [:stack/instances id]))))
                                  (filter #(= :instance (:step/kind %)) (:stack/start-order sp)))
                cs (all-ok #(start-consumer! ctx engine run %) consumers)]
       (if (cancelled? ctx rid)
@@ -620,14 +627,16 @@
 
 (defn- settle-run!
   "The answer of stack-up! for run `rid` from `res`, `start-run!`'s Result:
-   ok marks the run :up; a cancel takes down what it started; any other
-   error leaves the run :partial for stack-down! to release."
+   ok marks the run :up; a cancel takes down what it started and names the
+   volumes that stay; any other error leaves the run :partial for
+   stack-down! to release."
   [ctx engine rid res]
   (cond
     (r/ok? res) (do (record! ctx rid #(-> % (assoc :status :up) (dissoc :step))) res)
     (= :compose/stack-up-cancelled (:error res))
     (let [down (down-run! ctx engine rid)]
-      (cond-> (assoc res :run rid :message "a stack-down cancelled this stack-up; what it had started was taken down")
+      (cond-> (merge res {:run rid :message "a stack-down cancelled this stack-up; what it had started was taken down"}
+                     (select-keys (:ok down) stack-volumes/said))
         (r/err? down) (assoc :down down :hint (str "taking it down failed; stack-down run=" rid " again"))))
     :else (do (record! ctx rid #(assoc % :status :partial))
               (assoc res :run rid :hint (str "the run is recorded as partial; stack-down run=" rid " releases it")))))
@@ -659,7 +668,10 @@
                _ (preflight ctx {:stack stack-id :budget budget :plan sp
                                  :running (running-instances ctx sp running)})
                t (r/ok (now ctx))
-               _ (claim-run! ctx rid (cond-> {:stack/id stack-id :run rid :started-at t :last-touch t
+               ;; on every volume the run creates (`promote.run-volumes`): the
+               ;; run id alone may name another run too
+               token (r/ok (str (random-uuid)))
+               _ (claim-run! ctx rid (cond-> {:stack/id stack-id :run rid :token token :started-at t :last-touch t
                                               :plan sp :budget budget :networks (:stack/networks sp)
                                               :consumers {} :status :starting :step "networks"}
                                        ;; claimed from the moment it is recorded: no
@@ -668,7 +680,7 @@
                                                                              [a (merge {:since t :seen t} c)]))))
                              running (probed-footprints sp) (section-held ctx))]
       (settle-run! ctx engine rid
-                   (start-run! ctx engine {:rid rid :stack-id stack-id :sp sp :ws ws
+                   (start-run! ctx engine {:rid rid :token token :stack-id stack-id :sp sp :ws ws
                                            :wait? wait? :budget budget})))))
 
 ;; ---------------------------------------------------------------------------
@@ -708,35 +720,13 @@
    file says which process took the run down."
   (str "hive-compose pid " (.pid (java.lang.ProcessHandle/current))))
 
-(defn- consumer-volumes!
-  "{:kept-volumes [..] :volumes-hint s} or {:removed-volumes [..]} of the
-   named volumes the run's own consumer compose projects (`e`'s :consumers,
-   run-scoped: `<consumer>-<run>`) own, after their containers are gone.
-   With `volumes?` they are removed; never a provider's, shared or private.
-   {} when there are none or the engine cannot list them (friction
-   20261123124502-22584ea8)."
-  [engine e volumes?]
-  (if-not (satisfies? port/IProjectVolumes engine)
-    {}
-    (let [vols (vec (sort (mapcat (fn [[_ {:keys [compose-project]}]]
-                                    (let [x (port/-project-volumes engine compose-project)]
-                                      (if (r/ok? x) (:ok x) [])))
-                                  (:consumers e))))]
-      (cond
-        (empty? vols) {}
-        volumes? (let [x (port/-remove-volumes! engine vols)]
-                   (if (r/ok? x)
-                     {:removed-volumes vols}
-                     {:kept-volumes vols :volumes-error (select-keys x [:error :stderr :message])}))
-        :else {:kept-volumes vols
-               :volumes-hint "the run's consumer volumes were kept; stack-down volumes=true removes them (never a provider's)"}))))
-
 (defn- down-run!
   "Result<report>: run `rid` taken down: its release planned against the
    state, the IO done and the entry dropped. Called under the stack lock
    (stack-down!), so no up records itself between the plan and the IO.
-   `volumes?` also removes the named volumes of the run's own consumer
-   projects; else the report names them under :kept-volumes."
+   `volumes?` also removes the volumes the run is proven to have created
+   (`stack-volumes/release!`); the report names every other one under
+   :kept-volumes. A down that fails removes none."
   ([ctx engine rid] (down-run! ctx engine rid false))
   ([ctx engine rid volumes?]
    (let [e (get (stacks ctx) rid)
@@ -750,7 +740,7 @@
      (if (empty? errors)
        ;; the entry leaves with its tombstone in ONE swap: the state merge
        ;; drops a run only for a tombstone, never for its absence
-       (let [vols (consumer-volumes! engine e volumes?)]
+       (let [vols (stack-volumes/release! engine e volumes?)]
          (swap! (:state ctx) #(-> %
                                   (update :stacks dissoc rid)
                                   (update :stack-tombstones sync/bury rid {:by tombstone-writer :reason :stack-down}
@@ -781,25 +771,66 @@
     (when (seq marked) (persist! ctx))
     marked))
 
+(defn- held-by-others
+  "[{:run :agents}] of the runs `rids` that an agent other than `agent` holds
+   with a live claim."
+  [ctx rids agent]
+  (let [t (now ctx)
+        ttl (claim-ttl-ms (:settings ctx))]
+    (vec (for [rid rids
+               :let [holders (sort (for [[a c] (get-in (stacks ctx) [rid :claims])
+                                         :when (and (not= a agent) (run/claim-live? c t ttl))]
+                                     a))]
+               :when (seq holders)]
+           {:run rid :agents (vec holders)}))))
+
+(defn- volumes-unclaimed
+  "Result<nil>: a down of `rids` that removes volumes too is refused while an
+   agent other than `:agent` holds a live claim on one of them, unless
+   `:allow-shared?`, as `down run=<id> volumes=true` is for an isolated run."
+  [ctx rids {:keys [volumes? agent allow-shared?]}]
+  (let [held (when (and volumes? (not allow-shared?)) (held-by-others ctx rids agent))]
+    (if (empty? held)
+      (r/ok nil)
+      (r/err :compose/held-by-another-section
+             {:holders held
+              :message (str "agents hold live claims on "
+                            (str/join "; " (for [{:keys [run agents]} held]
+                                             (str "stack run " run " (" (str/join ", " agents) ")"))))
+              :hint (str "nothing was taken down. Ask the claiming agent first, leave volumes=true out, or pass "
+                         "allow_shared=true to remove the volumes anyway"
+                         (when (nil? agent) "; this call names no agent (agent/agent_id), so every claim counts as another's"))}))))
+
 (defn stack-down!
   "Result<{:runs [report]}>: take down `opts` {:run id} or every run of
-   {:stack id}. Volumes are never removed. A run still STARTING is not
-   waited for (friction 20261123131731-0efefcbd): it is marked cancelled and
-   the answer names it under :cancelling at once; its stack-up stops before
-   its next step and takes down what it started. The others are taken down
-   under the stack lock."
+   {:stack id}. Volumes stay unless `opts` has :volumes? true, which only
+   the stack-down verb sets, never the reaper nor a test matrix; it is
+   refused, and nothing taken down, while an agent other than :agent holds a
+   live claim on one of the runs, unless :allow-shared?. A run still
+   STARTING is not waited for: it is marked cancelled and the answer names it
+   under :cancelling at once; its stack-up stops before its next step and
+   takes down what it started. Its volumes stay whatever :volumes? says, and
+   :volumes-note says so when it was true. The others are taken down under
+   the stack lock."
   [ctx opts]
-  (r/let-ok [rids (runs-of ctx opts)]
-    (let [cancelling (request-cancel! ctx rids)
-          rest-rids (vec (remove (set cancelling) rids))]
+  (r/let-ok [rids (runs-of ctx opts)
+             _ (volumes-unclaimed ctx rids opts)]
+    (let [volumes? (boolean (:volumes? opts))
+          cancelling (request-cancel! ctx rids)
+          rest-rids (vec (remove (set cancelling) rids))
+          cancelled (cond-> {}
+                      (seq cancelling) (assoc :cancelling cancelling)
+                      (and volumes? (seq cancelling)) (assoc :volumes-note (stack-volumes/not-applied cancelling)))]
       (if (empty? rest-rids)
-        (r/ok {:runs [] :cancelling cancelling
-               :note "the run is still starting: its stack-up stops before its next step and takes down what it started; stack-status shows it until then"})
+        (r/ok (merge {:runs [] :note "the run is still starting: its stack-up stops before its next step and takes down what it started; stack-status shows it until then"}
+                     cancelled))
         (serialized ctx
           (r/let-ok [engine (stack-engine ctx)
-                     reports (all-ok #(down-run! ctx engine % (boolean (:volumes? opts))) rest-rids)]
-            (r/ok (cond-> {:runs reports}
-                    (seq cancelling) (assoc :cancelling cancelling)))))))))
+                     ;; again under the lock a claim takes too: one made while
+                     ;; this call waited for it counts
+                     _ (volumes-unclaimed ctx rest-rids opts)
+                     reports (all-ok #(down-run! ctx engine % volumes?) rest-rids)]
+            (r/ok (merge {:runs reports} cancelled))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; reads
