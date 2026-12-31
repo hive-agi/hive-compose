@@ -1396,8 +1396,8 @@ paths:
         variants=a,b (the :suite/variants to run, each a cell <suite>@<variant>, default all; every selected suite
         that declares variants must declare each named one, else the call is refused; a suite without variants runs
         once). The variant env is set on the suite RUNNER only: the stack and its consumers are NOT restarted or
-        re-env''d per variant, so a variant that toggles a service''s own flag tests nothing (follow-up 20261123122851-6e29b6f7);
-        skip_fails (a skipped case fails its cell). exit 0 every cell passed, 1 a test failed, 2 something could
+        re-env''d per variant, so a variant that toggles a service''s own flag tests nothing;
+        skip_fails (a skipped case fails its cell); sha (the commit under test, stored with every result). exit 0 every cell passed, 1 a test failed, 2 something could
         not run. A cell passes only when its runner exited 0 and its report parsed: an unparsable report is could-not-run;
         a container suite, or one that declares :suite/reports-dir or :suite/report-format, must leave a report
         with at least one case unless :suite/report-required? false. Every case is listed with id, status and time;
@@ -4121,6 +4121,10 @@ components:
           type: boolean
           description: '[test] a skipped case fails its cell (the case stays skipped in the report); default each
             suite''s :suite/skip-fails?, else false'
+        sha:
+          type: string
+          description: '[test] the commit the projects under test were built from, as you name it (a dirty tree too,
+            e.g. 1a2b3c-dirty): stored as run/sha in each result.edn and in the flake history, never checked'
         services:
           type: string
           description: '[build] the services to build, a,b (default every service of the section''s closure that
@@ -6658,6 +6662,10 @@ components:
           type: boolean
           description: '[test] a skipped case fails its cell (the case stays skipped in the report); default each
             suite''s :suite/skip-fails?, else false'
+        sha:
+          type: string
+          description: '[test] the commit the projects under test were built from, as you name it (a dirty tree too,
+            e.g. 1a2b3c-dirty): stored as run/sha in each result.edn and in the flake history, never checked'
         suites:
           type: string
           description: '[test] suite ids under :compose/suites, X,Y (default all)'

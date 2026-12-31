@@ -117,6 +117,24 @@
     (is (= :compose/secret-unresolved (get-in cell [:runner-error :error])))
     (is (= :report/none (get-in cell [:report-error :error])))))
 
+(deftest the-commit-under-test-is-in-every-result
+  (let [stored (fn [c run suite project]
+                 (-> (io/file (:state-dir c) "runs" run suite project "result.edn")
+                     slurp clojure.edn/read-string :run/sha))]
+    (testing "a cell that ran"
+      (let [c (ctx)
+            res (:ok (suites/test! c {:suites "load" :sha "1a2b3c-dirty"}))]
+        (is (= ["1a2b3c-dirty"] (mapv :run/sha (:cells res)) (mapv :run/sha @(:recorded c))))
+        (is (= "1a2b3c-dirty" (stored c (:run res) "load" "shop")))))
+    (testing "a cell whose runner died"
+      (let [c (ctx {"load" {:error :compose/secret-unresolved}})
+            res (:ok (suites/test! c {:suites "load" :sha "1a2b3c"}))]
+        (is (= ["1a2b3c"] (mapv :run/sha (:cells res))))))
+    (testing "no sha given, none claimed"
+      (let [c (ctx)]
+        (suites/test! c {:suites "load"})
+        (is (not-any? #(contains? % :run/sha) @(:recorded c)))))))
+
 (deftest no-report-and-exit-zero-passes-only-when-no-report-is-declared
   (testing "a suite that declares nothing about reports: exit 0 is the verdict"
     (let [res (suites/test! (ctx {"load" {:exit 0}}) {:suites "load"})]
