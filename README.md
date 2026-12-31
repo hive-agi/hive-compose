@@ -383,7 +383,28 @@ from telemetry.
   and `hive.consumer`. Instances come up in dependency order: each is
   `up --wait`ed, and its dependents start only once it is healthy.
   `stack-down` releases a shared instance only when no other live run or
-  active section still needs it (a refcount), and never removes volumes.
+  active section still needs it (a refcount).
+- **Volumes of a run.** `stack-down` keeps the volumes of the run's
+  consumers and private instances and names them under `kept-volumes`.
+  `volumes=true` removes the ones the run is proven to have created: the
+  volume carries the labels of the run, with a token that is drawn anew for
+  each `stack-up`, has the name Compose gives it, and is not older than the
+  run. Every other one stays, and `kept-because` gives the reason:
+  - `not-owned`: it has a `name:` of its own, something else made it, or the
+    run made it but could not label it (Compose did not answer what the
+    project's files say);
+  - `older-than-run`: an earlier run with the same id left it;
+  - `other-run`: a run with the same id made it, for example one of a second
+    server on the same Docker daemon;
+  - `labels-unknown` or `age-unknown`: Docker does not say;
+  - `docker-refused`: Docker did not remove it, `volumes-error` says why.
+
+  A shared provider's volume and an external one are never candidates. While
+  another agent claims one of the runs, `volumes=true` is refused and nothing
+  is taken down, unless `allow_shared=true`. A run that is still starting is
+  only cancelled: its volumes stay, and `volumes-note` says so. After the down the run is no longer recorded, so
+  what it kept goes with `docker volume rm`. When the reaper or a finished
+  test matrix takes a stack run down, every volume stays.
 
 The stack ops are `hive-compose.pipeline.stacks/stack-up!`, `stack-down!`,
 `stack-status` and `plan` (a terraform-plan style diff: what is shared,
@@ -461,7 +482,13 @@ over the fixtures in `test/resources/e2e`. It shows:
   presets that are running and the running containers of configured projects that
   no section accounts for (section `<project>/adopted`); unconfigured projects are
   listed, never touched.
-- `down` never passes `-v`: volumes survive every operation.
+- `down` never passes `-v`, and volumes survive every operation, with two
+  exceptions. `stack-down volumes=true` removes those the stack run is proven
+  to have created. The volumes of an isolated run go with `down run=<id>
+  volumes=true`. The reaper removes them too, after a grace time
+  (`:compose/run-volumes-grace-minutes`, default 60), when it took down the
+  last section of the run itself or the run never had one. A run that lost
+  its sections in another way keeps them.
 - An empty service set never reaches docker (a bare `compose stop` would stop the
   whole project).
 - The active map lives in `~/.local/state/hive-compose/state.edn`, so a restart

@@ -195,13 +195,13 @@
         (is (empty? (:stacks @(:state c))) "what it started was taken down")))))
 
 (deftest stack-down-names-kept-volumes-and-removes-run-owned-ones-on-request
-  ;; friction 20261123124502-22584ea8: every run leaked its consumer volumes
+  ;; every run leaked its consumer volumes
   (doseq [[opts removed?] [[{} false] [{:volumes? true} true]]]
     (let [c (ctx)
+          _ (stub/model! (e c) "shop" {"volumes" {"pgdata" {} "redis" {}}})
           run (get-in (stacks/stack-up! c {:stack "shop"}) [:ok :run])
           cp (str "shop-" run)]
-      (stub/project-volumes! (e c) {cp #{(str cp "_pgdata") (str cp "_redis")}
-                                    "pg" #{"pg_db-data"}})
+      (stub/project-volumes! (e c) {"pg" #{"pg_db-data"}})
       (let [rep (first (:runs (:ok (stacks/stack-down! c (assoc opts :run run)))))]
         (if removed?
           (do (is (= [(str cp "_pgdata") (str cp "_redis")] (:removed-volumes rep)))

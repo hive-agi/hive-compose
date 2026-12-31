@@ -498,9 +498,11 @@
     :verb/help "run a stack (:compose/stacks): resolve capabilities, start shared and private instances in order, each waited and health-gated, join them to each consumer's view network hive-<run>-<consumer>, then start the consumers with their wiring env. stack; run (default <stack><6 hex>); wait (default true)"
     :verb/run (with-ctx stacks/stack-up! stack-opts)}
    {:verb/name "stack-down"
-    :verb/help "take a stack run down: consumers, view networks, then the instances no other live run or section keeps (never a provider's volume, never what ran before the run); the run's own consumer volumes are named under kept-volumes, and volumes=true removes them; a run still starting is cancelled at once (cancelling names it) and its stack-up takes down what it started. run, or stack for every run of it"
+    :verb/help "take a stack run down: consumers, view networks, then the instances no other live run or section keeps (never a shared provider's volume, never what ran before the run); the volumes of the run's own consumers and private instances are named under kept-volumes, and volumes=true removes those the run is proven to have created (kept-because says why another stays: not-owned when it has a name: of its own, something else made it, or the run made it but could not label it, older-than-run when an earlier run with this id left it, other-run when a run with this id on another server made it, labels-unknown, age-unknown, docker-refused); volumes=true is refused, and nothing taken down, while another agent claims one of the runs, unless allow_shared; a run still starting is cancelled at once (cancelling names it), its stack-up takes down what it started, and its volumes stay also with volumes=true (volumes-note says so). run, or stack for every run of it"
     :verb/run (with-ctx stacks/stack-down! #(cond-> (dissoc (stack-opts %) :wait?)
-                                              (flag % "volumes") (assoc :volumes? true)))}
+                                              (flag % "volumes")
+                                              (assoc :volumes? true :agent (agent-param %)
+                                                     :allow-shared? (boolean (flag % ownership/override-param)))))}
    {:verb/name "stack-status"
     :verb/help "stack runs with their instances' and consumers' containers now. stack; run"
     :verb/run (with-ctx stacks/stack-status #(dissoc (stack-opts %) :wait?))}

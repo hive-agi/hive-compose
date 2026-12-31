@@ -250,6 +250,44 @@
       (r/err :compose/command-failed {:exit 1 :stderr (str "container " (container-name (:project spec) s)
                                                            " is unhealthy\n")}))))
 
+(defn- model-of
+  "What the files `files` of project `base` say: the model `file-model!` gave
+   that very list ([] is compose's own lookup), else the one of `model!`."
+  [w base files]
+  (or (get-in w [:file-models base (vec files)])
+      (get-in w [:models base])))
+
+(defn- spec-volumes
+  "{key volume} of the model ProjectSpec `spec` comes up with. A spec that
+   names no file runs with an override, so from the base file alone, as the
+   CLI engine brings it up."
+  [w {:keys [dir files]}]
+  (get (model-of w (profile/default-project dir) (or (seq files) ["compose.yaml"])) "volumes"))
+
+(defn- labelled-external
+  "As compose: an override that labels an external volume is refused."
+  [world spec]
+  (when-let [k (first (filter #(get-in (spec-volumes @world spec) [% "external"]) (keys (:volume-labels spec))))]
+    (r/err :compose/command-failed
+           {:exit 1 :stderr (str "volumes." k ": conflicting parameters \"external\" and \"labels\" specified\n")})))
+
+(defn- create-spec-volumes
+  "World `w` after compose created the volumes of ProjectSpec `spec`: every
+   non-external volume of the files it comes up with, under the `name:` the
+   file gives it, whatever that name looks like, else `<project>_<key>`,
+   with compose's labels and the spec's :volume-labels. One that exists stays
+   as it is."
+  [w {:keys [project volume-labels] :as spec}]
+  (reduce (fn [w [k v]]
+            (let [nm (or (get v "name") (str project "_" k))]
+              (update-in w [:volumes nm]
+                         #(or % {:labels (merge {"com.docker.compose.project" project
+                                                 "com.docker.compose.volume" k}
+                                                (get volume-labels k))
+                                 :created-at (:volume-time w 0)}))))
+          w
+          (remove #(get (val %) "external") (spec-volumes w spec))))
+
 (extend-type StubEngine
   port/IStackEngine
   (-network-create! [{:keys [world]} network labels]
@@ -290,6 +328,7 @@
       (r/ok {:out "" :skipped :no-services})
       (or (fault world :up-project)
           (missing-network world spec)
+          (labelled-external world spec)
           ;; as compose: `up` starts the depends_on of what it names (unless
           ;; :no-deps?); the model is the one of the project the files define.
           (let [{:keys [project labels networks]} spec
@@ -316,6 +355,7 @@
                                                 :health (get-in w [:health [project s]] :healthy)
                                                 :networks nets})))
                                  w services)
+                         (create-spec-volumes spec)
                          (update-in [:running project] (fnil into #{}) services))))
             (or (unhealthy world spec)
                 (r/ok {:out ""}))))))
@@ -346,6 +386,11 @@
                             (for [[nm n] (:networks @world)
                                   :when (has-labels? labels (:labels n))]
                               {:name nm :labels (:labels n)})))))))
+
+(defn volume-time!
+  "Volumes an up creates from now on are created at `ms`."
+  [e ms]
+  (swap! (:world e) assoc :volume-time ms))
 
 (defn health!
   "Make the container of `service` in compose project `project` report `h`
@@ -442,27 +487,39 @@
 
 (extend-type StubEngine
   port/IProjectVolumes
-  ;; {compose-project #{volume}} set with `project-volumes!` (world key
-  ;; :project-volumes; :volumes is the isolated runs' {name {:labels}})
+  ;; world key :volumes {name {:labels {k v} :created-at ms}}: what an up
+  ;; created, and what `project-volumes!` put there
   (-project-volumes [{:keys [world]} cp]
     (or (fault world :project-volumes)
-        (r/ok (vec (sort (get-in @world [:project-volumes cp] #{}))))))
+        (r/ok (vec (sort (for [[n v] (:volumes @world)
+                               :when (= cp (get-in v [:labels "com.docker.compose.project"]))]
+                           n))))))
+  (-volume-facts [{:keys [world]} names]
+    (or (fault world :volume-facts)
+        (r/ok (update-vals (select-keys (:volumes @world) names) #(select-keys % [:labels :created-at])))))
   (-remove-volumes! [{:keys [world]} names]
     (record! world [:remove-volumes (vec names)])
     (or (fault world :remove-volumes)
-        (do (swap! world update :project-volumes
-                   (fn [m] (into {} (for [[k vs] m] [k (reduce disj vs names)]))))
+        (when-let [n (first (filter #(get-in @world [:volumes % :in-use?]) names))]
+          (r/err :compose/command-failed {:exit 1 :stderr (str "volume is in use: " n "\n")}))
+        (do (swap! world update :volumes #(apply dissoc % names))
             (r/ok {:removed (vec names)})))))
 
 (defn project-volumes!
-  "Make compose projects own named volumes `m` ({compose-project #{name}})."
+  "Make compose projects own named volumes `m` ({compose-project #{name}}),
+   created at `volume-time!` with no label but compose's own."
   [e m]
-  (swap! (:world e) update :project-volumes merge m))
+  (swap! (:world e)
+         (fn [w]
+           (update w :volumes merge
+                   (into {} (for [[cp names] m nm names]
+                              [nm {:labels {"com.docker.compose.project" cp "com.docker.compose.volume" nm}
+                                   :created-at (:volume-time w 0)}]))))))
 
 (defn project-volumes
   "#{name} the stub world's compose project `cp` owns."
   [e cp]
-  (get-in @(:world e) [:project-volumes cp] #{}))
+  (set (:ok (port/-project-volumes e cp))))
 
 ;; ---------------------------------------------------------------------------
 ;; IDataExec: `docker exec` into a running container of the world. Every call
@@ -631,14 +688,21 @@
   (filterv #(= :exec (first %)) (calls e)))
 
 ;; ---------------------------------------------------------------------------
-;; IIsolatedRuns. World keys: :models {base-project model} (the merged model
-;; `config --format json` answers, string keys), :images {tag id},
+;; IIsolatedRuns. World keys: :models {base-project model} (what the project's
+;; files say, string keys: a volume with a "name" has one of its own, one
+;; without gets it from the compose project, as `-model` answers it),
+;; :images {tag id},
 ;; :volumes {name {:labels {k v} :in-use? bool}}, :run-bindings {compose-project
 ;; {svc {port host}}}, :image-of {compose-project {svc id}}. `-up!` of an
 ;; isolated profile creates the run's compose-derived volumes. Every call is
 ;; recorded: [:model project override], [:remove-volumes names].
 
 (defn model! [e base model] (swap! (:world e) assoc-in [:models base] model))
+(defn file-model!
+  "Make the files `files` of project `base` say `model`, whatever `model!`
+   says; [] is what compose finds when it is given no -f."
+  [e base files model]
+  (swap! (:world e) assoc-in [:file-models base (vec files)] model))
 (defn images! [e m] (swap! (:world e) update :images merge m))
 (defn volumes! [e m] (swap! (:world e) update :volumes merge m))
 (defn volumes [e] (:volumes @(:world e) {}))
@@ -651,17 +715,16 @@
     (record! world [:model (profile/project p) (:profile/override p)])
     (or (fault world :model)
         (let [base (or (:profile/base-project p) (profile/project p))]
-          (if-let [m (get-in @world [:models base])]
-            ;; as compose: a volume named <base>_<key> is the one compose
-            ;; derives, so under another -p it is named after that project
+          (if-let [m (model-of @world base (:profile/files p))]
+            ;; as compose: a volume the file gives no `name:` is named after
+            ;; the project it is read under; a `name:` stays what it is
             (r/ok (-> m
                       (assoc "name" (profile/project p))
                       ;; as compose interpolates ${HIVE_PORT_OFFSET} into a service's env
                       (cond-> (get (:profile/env p) "HIVE_PORT_OFFSET")
                         (assoc-in ["x-interpolated" "OFFSET"] (get (:profile/env p) "HIVE_PORT_OFFSET")))
                       (update "volumes" #(into {} (for [[k v] %]
-                                                    [k (cond-> v (= (get v "name") (str base "_" k))
-                                                         (assoc "name" (str (profile/project p) "_" k)))])))))
+                                                    [k (merge {"name" (str (profile/project p) "_" k)} v)])))))
             (r/err :compose/command-failed {:exit 1 :stderr "no configuration file provided: not found\n"})))))
   (-run-image-ids [{:keys [world]} images]
     ;; as the CLI adapter: a ref is matched normalised (`x` is `x:latest`)
@@ -713,7 +776,7 @@
             ;; borrowed through the override (declared external there)
             :when (not (some->> (:profile/override p) slurp
                                 (re-find (re-pattern (str "(?m)^  \"" k "\":\\n(?:    .*\\n)*?    \"external\": true")))))
-            :when (or (nil? (get v "name")) (= (get v "name") (str base "_" k)))]
+            :when (nil? (get v "name"))]
       ;; as compose: the override's `labels:` of the volume land on it at creation
       (swap! (:world e) assoc-in [:volumes (str cp "_" k)]
              {:labels (merge {"com.docker.compose.project" cp "com.docker.compose.volume" k}
