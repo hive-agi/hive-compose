@@ -18,7 +18,9 @@
 (defn- own-volumes
   "Keys of the top-level volumes of `model` that every copy of the project
    gets for itself: neither external nor explicitly named (compose shares a
-   named volume between copies, whatever their -p)."
+   named volume between copies, whatever their -p). `model` must have been
+   read under the copy's own compose project: only there does a name that
+   compose derives differ from every name a file can give."
   [model]
   (let [named (set (override/explicit-volumes model))]
     (for [[k v] (get model "volumes")
@@ -29,7 +31,7 @@
 (defn labels-of
   "{volume-key {label value}}: what the override of a private instance of
    shared project `base` in run `run` puts on the volumes of `model` (the
-   provider's merged model)."
+   provider's merged model, read under the compose project of the copy)."
   [model base run]
   (into (sorted-map)
         (map (fn [k] [k (isolated/ownership-labels base run)]))

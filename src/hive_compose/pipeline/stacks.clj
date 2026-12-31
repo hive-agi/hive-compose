@@ -476,9 +476,9 @@
    when `:wait?`) and joined to each of its consumers' view networks under
    its aliases."
   [ctx engine {:keys [rid wait? budget]} ip]
-  (let [volume-labels (stack-volumes/labels ctx engine rid ip)
-        spec (cond-> (run/instance-spec (:settings ctx) ip wait?)
-               (seq volume-labels) (assoc :volume-labels volume-labels)
+  (let [spec (cond-> (run/instance-spec (:settings ctx) ip wait?)
+               (not (:instance/share? ip))
+               (stack-volumes/labelled engine rid (stack/project-compose-name (project-of ctx (:instance/provider ip))))
                (and wait? (wait-timeout-s ctx)) (assoc :wait-timeout-s (wait-timeout-s ctx))
                true (run/with-overrides (instance-caps-overrides ctx engine budget ip)))
         iid (:instance/id ip)]

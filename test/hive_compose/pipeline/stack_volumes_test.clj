@@ -20,11 +20,15 @@
             :project/needs {"postgres" {:share? false}}}})
 
 (def pg-model
-  "db's data volume, one shared by name and one external."
+  "db's data volume, two shared by a name of their own, one of which is the
+   name compose gives it under the provider's own project, and one external."
   {"name" "pg"
-   "volumes" {"data" {"name" "pg_data"}
+   "volumes" {"data" {}
               "seeds" {"name" "company-seeds"}
+              "archive" {"name" "pg_archive"}
               "certs" {"name" "certs" "external" true}}})
+
+(def named-volumes #{"company-seeds" "pg_archive"})
 
 (defn- ctx []
   (let [clock (atom (* 10 minute))
@@ -56,11 +60,14 @@
 (deftest a-run-removes-the-volume-its-private-instance-created
   (let [c (ctx)]
     (up! c "audit" "run1")
-    (is (= #{"pg-audit-run1_data" "company-seeds"} (volume-names c)))
+    (is (= (conj named-volumes "pg-audit-run1_data") (volume-names c)))
     (let [rep (down! c "run1" {:volumes? true})]
       (is (= ["pg-audit-run1_data"] (:removed-volumes rep)))
-      (is (= #{"company-seeds"} (volume-names c)) "a volume with a name of its own is shared by every copy")
-      (is (= [[:remove-volumes ["pg-audit-run1_data"]]] (removals c))))))
+      (is (= [[:remove-volumes ["pg-audit-run1_data"]]] (removals c)))
+      (testing "a volume with a name of its own is shared by every copy, also when
+                that is the name compose gives it in the provider's own project"
+        (is (= named-volumes (volume-names c)))
+        (is (= {"company-seeds" :not-owned "pg_archive" :not-owned} (:kept-because rep)))))))
 
 (deftest without-asking-every-volume-stays
   (testing "a plain down names it"
@@ -96,7 +103,7 @@
     (up! c "audit" "run1")
     (up! c "audit" "run2")
     (down! c "run1" {:volumes? true})
-    (is (= #{"pg-audit-run2_data" "company-seeds"} (volume-names c)))
+    (is (= (conj named-volumes "pg-audit-run2_data") (volume-names c)))
     (is (contains? (:stacks @(:state c)) "run2"))))
 
 (deftest a-shared-instance-gives-up-no-volume

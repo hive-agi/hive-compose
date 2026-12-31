@@ -1,13 +1,11 @@
 (ns hive-compose.pipeline.stack-volumes
   "The named volumes of a stack run, over the context
    `hive-compose.pipeline.stacks` takes: the labels its private instances'
-   volumes are created with (`labels`), and what a stack-down says of, or
+   volumes are created with (`labelled`), and what a stack-down says of, or
    with volumes=true removes from, the volumes the run made (`release!`).
    Which volume is the run's own is decided in `promote.run-volumes`."
   (:require [hive-compose.port :as port]
             [hive-compose.promote.run-volumes :as run-volumes]
-            [hive-compose.promote.stack :as stack]
-            [hive-compose.promote.target :as target]
             [hive-dsl.result :as r]))
 
 ;; SPDX-License-Identifier: MIT
@@ -19,16 +17,30 @@
   [x default]
   (if (r/ok? x) (:ok x) default))
 
-(defn labels
-  "{volume-key {label value}} for the volumes instance `ip` creates in run
-   `rid`, {} for a shared instance. {} too when the provider's model cannot
-   be read: its volumes then carry no proof and stay at the down."
-  [ctx engine rid ip]
-  (let [proj (get (projects ctx) (:instance/provider ip))]
-    (if (or (nil? proj) (:instance/share? ip) (not (satisfies? port/IIsolatedRuns engine)))
-      {}
-      (run-volumes/labels-of (ok-or (port/-model engine (target/project-profile proj)) nil)
-                             (stack/project-compose-name proj) rid))))
+(defn- copy-profile
+  "The Profile that reads the model of ProjectSpec `spec`, a copy of shared
+   project `base`, as its up does: under the COPY's compose project, where a
+   volume compose names itself shows as <copy>_<key>, so any other name is
+   the volume's own. Read under the provider's project, a `name:` equal to
+   that project's default would pass for one compose gave."
+  [spec base]
+  (cond-> {:profile/id (:project spec)
+           :profile/dir (:dir spec)
+           :profile/project (:project spec)
+           :profile/base-project base
+           :profile/env (or (:env spec) {})}
+    (seq (:files spec)) (assoc :profile/files (:files spec))))
+
+(defn labelled
+  "ProjectSpec `spec`, a copy of shared project `base` that run `rid` brings
+   up, with the :volume-labels of the volumes compose creates for that copy
+   alone. Unchanged when its model cannot be read: its volumes then carry no
+   proof and stay at the down."
+  [spec engine rid base]
+  (let [model (when (satisfies? port/IIsolatedRuns engine)
+                (ok-or (port/-model engine (copy-profile spec base)) nil))
+        labels (run-volumes/labels-of model base rid)]
+    (cond-> spec (seq labels) (assoc :volume-labels labels))))
 
 (defn- consumer-volumes
   "[{:name}] of the volumes of the run's own consumer compose projects
