@@ -383,7 +383,12 @@ from telemetry.
   and `hive.consumer`. Instances come up in dependency order: each is
   `up --wait`ed, and its dependents start only once it is healthy.
   `stack-down` releases a shared instance only when no other live run or
-  active section still needs it (a refcount), and never removes volumes.
+  active section still needs it (a refcount). It keeps volumes and names
+  them; `volumes=true` removes the ones the run itself created: those of its
+  consumers, and those of its private instances that carry the run's labels
+  and are not older than the run. A shared provider's volume, an external
+  one and one with a `name:` of its own always stay. The reaper and a
+  finished test matrix never remove a volume.
 
 The stack ops are `hive-compose.pipeline.stacks/stack-up!`, `stack-down!`,
 `stack-status` and `plan` (a terraform-plan style diff: what is shared,
@@ -461,7 +466,8 @@ over the fixtures in `test/resources/e2e`. It shows:
   presets that are running and the running containers of configured projects that
   no section accounts for (section `<project>/adopted`); unconfigured projects are
   listed, never touched.
-- `down` never passes `-v`: volumes survive every operation.
+- `down` never passes `-v`: volumes survive every operation, except those a run
+  created, when it is taken down with `volumes=true`.
 - An empty service set never reaches docker (a bare `compose stop` would stop the
   whole project).
 - The active map lives in `~/.local/state/hive-compose/state.edn`, so a restart

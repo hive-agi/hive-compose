@@ -72,10 +72,15 @@
 (defprotocol IProjectVolumes
   "Optional engine capability: the named volumes a compose project owns,
    and removing named volumes. Used only by stack-down for the run-scoped
-   consumer projects of a run (friction 20261123124502-22584ea8), never for
-   a shared provider."
+   projects of a run: its consumers and its private instances, of the latter
+   only the volumes the run is proven to have created
+   (`hive-compose.promote.run-volumes`). Never for a shared provider."
   (-project-volumes [e compose-project]
     "Result<[name]>: the volumes labelled com.docker.compose.project=<compose-project>, sorted.")
+  (-volume-facts [e names]
+    "Result<{name {:labels {k v} :created-at ms}}>: the labels of volumes
+     `names` and when docker created each (whole seconds; :created-at absent
+     when docker does not say).")
   (-remove-volumes! [e names]
     "Result<{:removed [name]}>: remove volumes `names`."))
 
@@ -285,6 +290,7 @@
 
    A ProjectSpec is {:project name :dir path :files [path] :services [svc]
    :env {VAR EnvValue} :container-env [VAR] :labels {k v} :networks [name]
+   :volume-labels {volume-key {k v}} (put on a volume as it is created)
    :wait? bool :wait-timeout-s n :all? bool}. `:env` is the environment of
    the compose process (interpolation; its secret references read only when
    containers are created); `:container-env` names the variables of `:env`
@@ -367,7 +373,7 @@
      An EXCEPTION to the rule that hive-compose never removes a volume
      (decision of Pedro, 2026-11-23, card 20261123112858-3f8b3b8e; the other
      is `IProjectVolumes/-remove-volumes!`, stack-down volumes=true on a stack
-     run's own consumer projects): only `hive-compose.pipeline.isolated` calls it, and only with the names
+     run's own consumers and private instances): only `hive-compose.pipeline.isolated` calls it, and only with the names
      `hive-compose.promote.isolated/removable` keeps (volumes of an isolated
      run recorded in the state, under that run's own compose project). No
      section, stack or data-lifecycle path reaches it."))

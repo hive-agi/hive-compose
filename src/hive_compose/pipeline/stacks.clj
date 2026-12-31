@@ -12,7 +12,8 @@
                    shared instances from them), then instances in reverse
                    start order releasing only what no other live run, active
                    section, or the world before this run keeps (hc-4
-                   instance-release). Never volumes.
+                   instance-release). Volumes only when asked, and only
+                   those the run made (pipeline.stack-volumes).
      stack-status  what each run's containers are doing now.
      plan          hc-4 plan-diff of a stack against what runs.
      reap!         takes down idle, unclaimed runs, as the reaper does sections.
@@ -49,7 +50,8 @@
             [hive-compose.schema :as schema]
             [hive-dsl.result :as r]
             [malli.core :as m]
-            [hive-compose.promote.hostports :as hostports])
+            [hive-compose.promote.hostports :as hostports]
+            [hive-compose.pipeline.stack-volumes :as stack-volumes])
   (:import (java.security SecureRandom)))
 
 ;; SPDX-License-Identifier: MIT
@@ -470,10 +472,13 @@
   (persist! ctx))
 
 (defn- up-instance!
-  "Result<row>: instance `ip` up (waited and gated when `wait?`) and joined
-   to each of its consumers' view networks under its aliases."
-  [ctx engine ip wait? budget]
-  (let [spec (cond-> (run/instance-spec (:settings ctx) ip wait?)
+  "Result<row>: instance `ip` of `run` (`start-run!`'s) up (waited and gated
+   when `:wait?`) and joined to each of its consumers' view networks under
+   its aliases."
+  [ctx engine {:keys [rid wait? budget]} ip]
+  (let [volume-labels (stack-volumes/labels ctx engine rid ip)
+        spec (cond-> (run/instance-spec (:settings ctx) ip wait?)
+               (seq volume-labels) (assoc :volume-labels volume-labels)
                (and wait? (wait-timeout-s ctx)) (assoc :wait-timeout-s (wait-timeout-s ctx))
                true (run/with-overrides (instance-caps-overrides ctx engine budget ip)))
         iid (:instance/id ip)]
@@ -604,13 +609,13 @@
    `rid` of `stack-id` (plan `sp`, wirings `ws`) started: its view networks,
    its instances in start order, then its container consumers, each a step
    a stack-down may cancel before it begins."
-  [ctx engine {:keys [rid stack-id sp wait? budget] :as run}]
+  [ctx engine {:keys [rid stack-id sp] :as run}]
   (let [consumers (vec (filter run/container-consumer? (keys (:stack/consumers sp))))]
     (r/let-ok [nets (all-ok #(port/-network-create! engine % (stack/labels rid stack-id))
                             (:stack/networks sp))
                instances (all-ok (fn [{:step/keys [id]}]
                                    (step! ctx rid (str "instance " id)
-                                          #(up-instance! ctx engine (get-in sp [:stack/instances id]) wait? budget)))
+                                          #(up-instance! ctx engine run (get-in sp [:stack/instances id]))))
                                  (filter #(= :instance (:step/kind %)) (:stack/start-order sp)))
                cs (all-ok #(start-consumer! ctx engine run %) consumers)]
       (if (cancelled? ctx rid)
@@ -708,35 +713,13 @@
    file says which process took the run down."
   (str "hive-compose pid " (.pid (java.lang.ProcessHandle/current))))
 
-(defn- consumer-volumes!
-  "{:kept-volumes [..] :volumes-hint s} or {:removed-volumes [..]} of the
-   named volumes the run's own consumer compose projects (`e`'s :consumers,
-   run-scoped: `<consumer>-<run>`) own, after their containers are gone.
-   With `volumes?` they are removed; never a provider's, shared or private.
-   {} when there are none or the engine cannot list them (friction
-   20261123124502-22584ea8)."
-  [engine e volumes?]
-  (if-not (satisfies? port/IProjectVolumes engine)
-    {}
-    (let [vols (vec (sort (mapcat (fn [[_ {:keys [compose-project]}]]
-                                    (let [x (port/-project-volumes engine compose-project)]
-                                      (if (r/ok? x) (:ok x) [])))
-                                  (:consumers e))))]
-      (cond
-        (empty? vols) {}
-        volumes? (let [x (port/-remove-volumes! engine vols)]
-                   (if (r/ok? x)
-                     {:removed-volumes vols}
-                     {:kept-volumes vols :volumes-error (select-keys x [:error :stderr :message])}))
-        :else {:kept-volumes vols
-               :volumes-hint "the run's consumer volumes were kept; stack-down volumes=true removes them (never a provider's)"}))))
-
 (defn- down-run!
   "Result<report>: run `rid` taken down: its release planned against the
    state, the IO done and the entry dropped. Called under the stack lock
    (stack-down!), so no up records itself between the plan and the IO.
-   `volumes?` also removes the named volumes of the run's own consumer
-   projects; else the report names them under :kept-volumes."
+   `volumes?` also removes the volumes the run made
+   (`stack-volumes/release!`); else the report names them under
+   :kept-volumes. A down that fails removes none."
   ([ctx engine rid] (down-run! ctx engine rid false))
   ([ctx engine rid volumes?]
    (let [e (get (stacks ctx) rid)
@@ -750,7 +733,7 @@
      (if (empty? errors)
        ;; the entry leaves with its tombstone in ONE swap: the state merge
        ;; drops a run only for a tombstone, never for its absence
-       (let [vols (consumer-volumes! engine e volumes?)]
+       (let [vols (stack-volumes/release! ctx engine e volumes?)]
          (swap! (:state ctx) #(-> %
                                   (update :stacks dissoc rid)
                                   (update :stack-tombstones sync/bury rid {:by tombstone-writer :reason :stack-down}
@@ -783,11 +766,12 @@
 
 (defn stack-down!
   "Result<{:runs [report]}>: take down `opts` {:run id} or every run of
-   {:stack id}. Volumes are never removed. A run still STARTING is not
-   waited for (friction 20261123131731-0efefcbd): it is marked cancelled and
-   the answer names it under :cancelling at once; its stack-up stops before
-   its next step and takes down what it started. The others are taken down
-   under the stack lock."
+   {:stack id}. Volumes stay unless `opts` has :volumes? true, which only
+   the stack-down verb sets, never the reaper nor a test matrix. A run still
+   STARTING is not waited for: it is marked cancelled and the answer names it
+   under :cancelling at once; its stack-up stops before its next step and
+   takes down what it started. The others are taken down under the stack
+   lock."
   [ctx opts]
   (r/let-ok [rids (runs-of ctx opts)]
     (let [cancelling (request-cancel! ctx rids)

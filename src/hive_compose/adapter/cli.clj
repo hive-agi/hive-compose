@@ -524,8 +524,10 @@
    from its own environment. `:service-overrides` ({service {key value}},
    hc-16a resource caps: mem_limit, cpus, environment {VAR value}) is
    merged into the entry of each service it names, environment per
-   variable; a service it names that `:services` does not is added. Pure."
-  [{:keys [services labels networks container-env service-overrides]}]
+   variable; a service it names that `:services` does not is added.
+   `:volume-labels` ({volume-key {k v}}) go on those top-level volumes;
+   docker applies them only as it creates one. Pure."
+  [{:keys [services labels networks container-env service-overrides volume-labels]}]
   (let [svc (cond-> {}
               (seq labels) (assoc "labels" (into (sorted-map) labels))
               (seq networks) (assoc "networks" (into (sorted-map) (map (fn [n] [n {}])) networks))
@@ -537,6 +539,7 @@
                     (seq e) (update "environment" #(into (sorted-map) (merge % e))))))
         named (distinct (concat services (sort (keys (into {} (filter (comp seq val)) service-overrides)))))]
     (cond-> {"services" (into (sorted-map) (map (fn [s] [s (entry s)])) named)}
+      (seq volume-labels) (assoc "volumes" (update-vals volume-labels (fn [ls] {"labels" ls})))
       (seq networks) (assoc "networks" (into (sorted-map)
                                              (map (fn [n] [n {"external" true "name" n}]))
                                              networks)))))
@@ -677,9 +680,29 @@
   ["docker" "volume" "ls" "-q" "--filter" (str "label=com.docker.compose.project=" cp)])
 
 (defn volume-rm-argv
-  "Remove named volumes `names` (stack-down volumes=true, run consumers only)."
+  "Remove named volumes `names` (stack-down volumes=true: a run's own only)."
   [names]
   (into ["docker" "volume" "rm"] names))
+
+(defn volume-inspect-argv
+  "The labels and creation time of volumes `names`, one JSON object a line."
+  [names]
+  (into ["docker" "volume" "inspect" "--format" "{{json .}}"] names))
+
+(defn- epoch-ms
+  "Epoch ms of docker's RFC 3339 time `s`, nil when it is not one."
+  [s]
+  (try (.toEpochMilli (.toInstant (java.time.OffsetDateTime/parse (str s))))
+       (catch java.time.format.DateTimeParseException _not-a-time nil)))
+
+(defn volume-facts
+  "{name {:labels {k v} :created-at ms}} of `volume-inspect-argv` output."
+  [s]
+  (into (sorted-map)
+        (for [row (parse-json-rows s)
+              :let [at (epoch-ms (get row "CreatedAt"))]]
+          [(get row "Name") (cond-> {:labels (or (get row "Labels") {})}
+                              at (assoc :created-at at))])))
 
 (defrecord CliEngine [exec resolver timeout-ms up-timeout-ms]
   port/IComposeEngine
@@ -779,6 +802,10 @@
   port/IProjectVolumes
   (-project-volumes [{:keys [exec timeout-ms]} cp]
     (r/map-ok (run exec nil (project-volumes-argv cp) timeout-ms) (comp vec sort lines)))
+  (-volume-facts [{:keys [exec timeout-ms]} names]
+    (if (empty? names)
+      (r/ok {})
+      (parsed (run exec nil (volume-inspect-argv names) timeout-ms) :compose/unparseable volume-facts)))
   (-remove-volumes! [{:keys [exec timeout-ms]} names]
     (if (empty? names)
       (r/ok {:removed []})

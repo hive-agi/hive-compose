@@ -250,6 +250,24 @@
       (r/err :compose/command-failed {:exit 1 :stderr (str "container " (container-name (:project spec) s)
                                                            " is unhealthy\n")}))))
 
+(defn- create-spec-volumes
+  "World `w` after compose created the volumes of ProjectSpec `spec`: every
+   non-external volume of the project's model (`model!`), under its `name:`
+   or `<project>_<key>`, with compose's labels and the spec's :volume-labels.
+   One that exists stays as it is."
+  [w {:keys [project dir volume-labels]}]
+  (let [base (profile/default-project dir)]
+    (reduce (fn [w [k v]]
+              (let [own? (contains? #{nil (str base "_" k)} (get v "name"))
+                    nm (if own? (str project "_" k) (get v "name"))]
+                (update-in w [:volumes nm]
+                           #(or % {:labels (merge {"com.docker.compose.project" project
+                                                   "com.docker.compose.volume" k}
+                                                  (get volume-labels k))
+                                   :created-at (:volume-time w 0)}))))
+            w
+            (remove #(get (val %) "external") (get-in w [:models base "volumes"])))))
+
 (extend-type StubEngine
   port/IStackEngine
   (-network-create! [{:keys [world]} network labels]
@@ -316,6 +334,7 @@
                                                 :health (get-in w [:health [project s]] :healthy)
                                                 :networks nets})))
                                  w services)
+                         (create-spec-volumes spec)
                          (update-in [:running project] (fnil into #{}) services))))
             (or (unhealthy world spec)
                 (r/ok {:out ""}))))))
@@ -346,6 +365,11 @@
                             (for [[nm n] (:networks @world)
                                   :when (has-labels? labels (:labels n))]
                               {:name nm :labels (:labels n)})))))))
+
+(defn volume-time!
+  "Volumes an up creates from now on are created at `ms`."
+  [e ms]
+  (swap! (:world e) assoc :volume-time ms))
 
 (defn health!
   "Make the container of `service` in compose project `project` report `h`
@@ -444,14 +468,26 @@
   port/IProjectVolumes
   ;; {compose-project #{volume}} set with `project-volumes!` (world key
   ;; :project-volumes; :volumes is the isolated runs' {name {:labels}})
+  ;; plus the labelled :volumes an up created
   (-project-volumes [{:keys [world]} cp]
     (or (fault world :project-volumes)
-        (r/ok (vec (sort (get-in @world [:project-volumes cp] #{}))))))
+        (r/ok (vec (sort (into (get-in @world [:project-volumes cp] #{})
+                               (for [[n v] (:volumes @world)
+                                     :when (= cp (get-in v [:labels "com.docker.compose.project"]))]
+                                 n)))))))
+  (-volume-facts [{:keys [world]} names]
+    (or (fault world :volume-facts)
+        (r/ok (update-vals (select-keys (:volumes @world) names) #(select-keys % [:labels :created-at])))))
   (-remove-volumes! [{:keys [world]} names]
     (record! world [:remove-volumes (vec names)])
     (or (fault world :remove-volumes)
-        (do (swap! world update :project-volumes
-                   (fn [m] (into {} (for [[k vs] m] [k (reduce disj vs names)]))))
+        (when-let [n (first (filter #(get-in @world [:volumes % :in-use?]) names))]
+          (r/err :compose/command-failed {:exit 1 :stderr (str "volume is in use: " n "\n")}))
+        (do (swap! world (fn [w]
+                           (-> w
+                               (update :volumes #(apply dissoc % names))
+                               (update :project-volumes
+                                       (fn [m] (into {} (for [[k vs] m] [k (reduce disj vs names)])))))))
             (r/ok {:removed (vec names)})))))
 
 (defn project-volumes!

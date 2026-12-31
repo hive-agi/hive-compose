@@ -73,3 +73,59 @@
         (port/-down-project! engine {:project (str cname "-" run-id) :all? true})
         (port/-network-rm! engine (str "hive-" run-id "-cons"))
         (port/-down-project! engine {:project pname :all? true})))))
+
+(def store-yml
+  "services:
+  store:
+    image: busybox:1.36
+    command: [\"sh\", \"-c\", \"echo kept > /data/f; sleep 600\"]
+    volumes: [\"data:/data\"]
+volumes:
+  data: {}
+")
+
+(deftest ^:integration a-runs-own-volume-against-docker
+  ;; docker's own labels and creation time decide
+  (let [stamp (System/currentTimeMillis)
+        pname (str "hcitvol" stamp)
+        cname (str "hcitvolc" stamp)
+        state-dir (str (java.nio.file.Files/createTempDirectory "hc-it-state" (make-array java.nio.file.attribute.FileAttribute 0)))
+        engine (cli/make-engine {:compose/stack-dir (str state-dir "/stacks")})
+        run-id (str "itv" (mod stamp 1000000))
+        private (str pname "-cons-" run-id)
+        volume (str private "_data")
+        ahead (atom 0)
+        volumes #(:ok (port/-project-volumes engine private))
+        c {:engine engine
+           :settings {:compose/default-ttl-minutes 60
+                      :compose/up-timeout-ms 120000
+                      :compose/profiles {}
+                      :compose/projects {"prov" {:project/id "prov" :project/dir (dir-with "hc-it-prov" store-yml)
+                                                 :project/name pname
+                                                 :project/provides {"store" {:service "store"}}}
+                                         "cons" {:project/id "cons" :project/dir (dir-with "hc-it-cons" consumer-yml)
+                                                 :project/name cname
+                                                 :project/needs {"store" {:share? false}}}}
+                      :compose/stacks {"itv" {:stack/id "itv" :stack/consumers ["cons"]}}}
+           :state (atom {:active {} :current nil})
+           :now #(+ (System/currentTimeMillis) @ahead)}
+        up! #(let [up (stacks/stack-up! c {:stack "itv" :run run-id})] (is (r/ok? up) (pr-str up)))
+        down! (fn [opts] (first (:runs (:ok (stacks/stack-down! c (assoc opts :run run-id))))))]
+    (try
+      (testing "asked, the down removes the volume this run made"
+        (up!)
+        (is (= [volume] (volumes)))
+        (is (= [volume] (:removed-volumes (down! {:volumes? true}))))
+        (is (= [] (volumes))))
+      (testing "not asked, it stays, and a later run of the same id does not take it"
+        (up!)
+        (is (= [volume] (:kept-volumes (down! {}))))
+        (reset! ahead 5000)
+        (up!)
+        (is (= {volume :older-than-run} (:kept-because (down! {:volumes? true}))))
+        (is (= [volume] (volumes))))
+      (finally
+        (port/-down-project! engine {:project (str cname "-" run-id) :all? true})
+        (port/-down-project! engine {:project private :all? true})
+        (port/-network-rm! engine (str "hive-" run-id "-cons"))
+        (port/-remove-volumes! engine (or (volumes) []))))))
