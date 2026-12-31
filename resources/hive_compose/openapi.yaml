@@ -1186,9 +1186,13 @@ paths:
       summary: 'take a stack run down: consumers, view networks, then the instances no other live run or section
         keeps (never '
       description: 'take a stack run down: consumers, view networks, then the instances no other live run or section
-        keeps (never a provider''s volume, never what ran before the run); the run''s own consumer volumes are named
-        under kept-volumes, and volumes=true removes them; a run still starting is cancelled at once (cancelling
-        names it) and its stack-up takes down what it started. run, or stack for every run of it'
+        keeps (never a shared provider''s volume, never what ran before the run); the volumes of the run''s own
+        consumers and private instances are named under kept-volumes, and volumes=true removes those the run is
+        proven to have created (kept-because says why another stays: not-owned when it has a name: of its own or
+        something else made it, older-than-run when an earlier run with this id left it, other-run when a run with
+        this id on another server made it, labels-unknown, age-unknown, docker-refused); a run still starting is
+        cancelled at once (cancelling names it), its stack-up takes down what it started, and its volumes stay also
+        with volumes=true (volumes-note says so). run, or stack for every run of it'
       tags:
       - stacks
       x-hive-call-op: stack-down
@@ -4154,10 +4158,11 @@ components:
           description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
         volumes:
           type: boolean
-          description: '[stack-down] also remove the named volumes of the run''s own consumer compose projects (never
-            a provider''s); without it they are named under kept-volumes. [down] with run=<id> alone: also remove
-            the volumes the isolated run created (default false: kept, listed as stale-run-volumes); the reaper
-            does it too when it reaps an isolated run'
+          description: '[stack-down] also remove the named volumes the run is proven to have created for its own
+            consumers and private instances (never a shared provider''s, an external one, one with a name: of its
+            own, nor those of a run still starting); every other one, and without it all of them, are named under
+            kept-volumes. [down] with run=<id> alone: also remove the volumes the isolated run created (default
+            false: kept, listed as stale-run-volumes); the reaper does it too when it reaps an isolated run'
         run:
           type: string
           description: '[stack-up|stack-down|stack-status|plan|faults|why|test] the stack run id, ^[a-z0-9]{3,40}$
@@ -6160,10 +6165,11 @@ components:
             or a,b'
         volumes:
           type: boolean
-          description: '[stack-down] also remove the named volumes of the run''s own consumer compose projects (never
-            a provider''s); without it they are named under kept-volumes. [down] with run=<id> alone: also remove
-            the volumes the isolated run created (default false: kept, listed as stale-run-volumes); the reaper
-            does it too when it reaps an isolated run'
+          description: '[stack-down] also remove the named volumes the run is proven to have created for its own
+            consumers and private instances (never a shared provider''s, an external one, one with a name: of its
+            own, nor those of a run still starting); every other one, and without it all of them, are named under
+            kept-volumes. [down] with run=<id> alone: also remove the volumes the isolated run created (default
+            false: kept, listed as stale-run-volumes); the reaper does it too when it reaps an isolated run'
       additionalProperties: false
       x-source: generated
       x-params-from: hive-compose.addon/command-params (the API refuses any other key)
@@ -6576,10 +6582,11 @@ components:
           description: '[stack-up|stack-down|stack-status|plan] stack id under :compose/stacks'
         volumes:
           type: boolean
-          description: '[stack-down] also remove the named volumes of the run''s own consumer compose projects (never
-            a provider''s); without it they are named under kept-volumes. [down] with run=<id> alone: also remove
-            the volumes the isolated run created (default false: kept, listed as stale-run-volumes); the reaper
-            does it too when it reaps an isolated run'
+          description: '[stack-down] also remove the named volumes the run is proven to have created for its own
+            consumers and private instances (never a shared provider''s, an external one, one with a name: of its
+            own, nor those of a run still starting); every other one, and without it all of them, are named under
+            kept-volumes. [down] with run=<id> alone: also remove the volumes the isolated run created (default
+            false: kept, listed as stale-run-volumes); the reaper does it too when it reaps an isolated run'
       additionalProperties: false
       x-source: generated
       x-params-from: hive-compose.addon/command-params (the API refuses any other key)

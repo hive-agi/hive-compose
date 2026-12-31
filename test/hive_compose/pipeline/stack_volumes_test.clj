@@ -1,6 +1,6 @@
 (ns hive-compose.pipeline.stack-volumes-test
-  "Whose volumes stack-down volumes=true removes: those a run's private
-   instance created, and nothing that only looks like them."
+  "Whose volumes stack-down volumes=true removes: those the run's consumers
+   and private instances created, and nothing that only looks like them."
   (:require [clojure.test :refer [deftest is testing]]
             [hive-compose.pipeline.stacks :as stacks]
             [hive-compose.promote.isolated :as isolated]

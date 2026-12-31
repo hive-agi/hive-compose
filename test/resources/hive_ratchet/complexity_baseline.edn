@@ -29,7 +29,6 @@
   "src/hive_compose/pipeline/stacks.clj::claim-exclusive!" {:cyclomatic 14}
   "src/hive_compose/pipeline/stacks.clj::claim-run!" {:arity 6}
   "src/hive_compose/pipeline/stacks.clj::detach-extra!" {:nesting-depth 7}
-  "src/hive_compose/pipeline/stacks.clj::up-consumer!" {:arity 6}
   "src/hive_compose/pipeline/suites.clj::cell-error" {:arity 5}
   "src/hive_compose/pipeline/suites.clj::cell-spec" {:arity 5}
   "src/hive_compose/pipeline/suites.clj::finish!" {:body-loc 57, :cyclomatic 20}

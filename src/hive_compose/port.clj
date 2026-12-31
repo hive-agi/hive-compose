@@ -297,9 +297,10 @@
    passed into every service of `:services`; `:labels` land on every
    container of `:services`; with `:networks` those services attach to these
    external networks instead of the project's default one (so Docker DNS on
-   them is never ambiguous; list every service that must reach another). An engine applies labels, networks and
-   container-env through a generated compose override (compose has no label
-   flag); a spec with none of them runs the project's own files untouched."
+   them is never ambiguous; list every service that must reach another). An engine applies labels, volume
+   labels, networks and container-env through a generated compose override
+   (compose has no label flag); a spec with none of them runs the project's
+   own files untouched."
   (-network-create! [e network labels]
     "Result<{:network :created? bool}>: create bridge network `network` with
      `labels` ({k v}). Idempotent: an existing network answers :created? false.")

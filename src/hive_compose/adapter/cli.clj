@@ -680,7 +680,8 @@
   ["docker" "volume" "ls" "-q" "--filter" (str "label=com.docker.compose.project=" cp)])
 
 (defn volume-rm-argv
-  "Remove named volumes `names` (stack-down volumes=true: a run's own only)."
+  "Remove named volumes `names`, never forced (stack-down volumes=true: only
+   those the run is proven to have created, `promote.run-volumes`)."
   [names]
   (into ["docker" "volume" "rm"] names))
 
