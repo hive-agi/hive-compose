@@ -413,6 +413,9 @@ protocols only:
 3. It runs every cell, each correlated by run id and test id.
 4. It folds the reports into one summary per cell, case and project.
 
+`sha=<commit>` names the source under test. hive-compose stores it with every
+result, so `compose flaky` can say since which commit a case fails.
+
 ### why
 
 (hc-10, branch `feat/hc10-why`, lands with it.) `compose why test=<case>`

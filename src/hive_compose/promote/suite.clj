@@ -594,7 +594,9 @@
    `:suite/id` is the cell's `cell-key` (`<suite>@<variant>` for a variant
    cell), so the flake history and `why` keep variants apart; `:variant`
    names the variant. `outcome` is {:exit n-or-nil :report Result<Report>
-   :started-at ms :finished-at ms :oom Finding? :policy VerdictPolicy?}. A
+   :started-at ms :finished-at ms :oom Finding? :policy VerdictPolicy?
+   :sha s?}; `:sha`, the commit the caller says it measured, is kept as
+   `:run/sha`. A
    report error such as :report/none (nothing written) counts as no report;
    the error is kept under :report-error, with its :skipped-files and :hint
    when it carries them, so a caller of `test` can say WHICH report files
@@ -602,7 +604,7 @@
    the cell did not pass (`cell-verdict`). `:oom` is the runner's OOM finding
    (hc-16b `hive-compose.promote.oom`), kept as is: `why` prints its line and
    the flake history classes the run :oom."
-  [run cell {:keys [exit report started-at finished-at oom policy timed-out?]}]
+  [run cell {:keys [exit report started-at finished-at oom policy timed-out? sha]}]
   (let [rep (when (r/ok? report) (:ok report))
         {:keys [status reason]} (cell-verdict exit report (cond-> (or policy {})
                                                             (map? oom) (assoc :oom? true)
@@ -613,6 +615,7 @@
              :exit exit
              :status status}
       (:variant cell) (assoc :variant (:variant cell))
+      sha (assoc :run/sha sha)
       (and reason (not= :passed status)) (assoc :reason reason)
       (:skip-fails? policy) (assoc :skip-fails? true)
       rep (assoc :report rep)

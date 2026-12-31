@@ -218,9 +218,11 @@
         (is (not (:error? dry)) (pr-str dry))
         (is (= ["make e2e"] (map :command (:runners (:body dry)))))
         (is (empty? (stub-runner/suite-runs runner)) "dry_run starts nothing"))
-      (let [res (call a {"command" "test" "suites" "smoke" "run" "ci001"})]
+      (let [res (call a {"command" "test" "suites" "smoke" "run" "ci001" "sha" "1a2b3c"})]
         (is (not (:error? res)) (pr-str res))
         (is (= ["failed" 1 true] ((juxt :status :exit :stack-kept?) (:body res))))
+        (is (= "1a2b3c" (:sha (:since (first (:cases (:body (call a {"command" "flaky"})))))))
+            "the flake history names the commit a case has failed since")
         (is (contains? (:stacks (edn/read-string (slurp (io/file dir "state.edn")))) "ci001")
             "a failed matrix stays up, recorded"))
       (finally (addon/shutdown! a)))))

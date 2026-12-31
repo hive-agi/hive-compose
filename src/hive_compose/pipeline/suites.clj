@@ -172,7 +172,7 @@
    all that is known before anything starts. With `run` naming a live stack
    run, the matrix runs on that run's stack (`:reuse?`), which must run every
    project under test."
-  [ctx {:keys [suites projects variants run skip-fails?]}]
+  [ctx {:keys [suites projects variants run skip-fails? sha]}]
   (r/let-ok [cells (suite/expand-matrix (suites-of ctx) (projects-of ctx)
                                         {:suites suites :projects projects :variants variants})
              {rid :run reuse? :reuse?} (pick-run ctx run)
@@ -190,7 +190,8 @@
                       (suite/union-needs (suites-of ctx) (projects-of ctx) cells))
           ctx' (with-matrix-stack ctx stack)]
       (r/let-ok [{:keys [resolution wirings plan]} (stacks/resolve-plan ctx' (:stack/id stack) rid extra)
-                 specs (all-ok #(cell-spec ctx (spec-ctx ctx rid resolution) wirings skip-fails? %) cells)]
+                 specs (all-ok #(cell-spec ctx (spec-ctx ctx rid resolution) wirings skip-fails? %) cells)
+                 specs (r/ok (cond->> specs sha (mapv #(assoc % :sha sha))))]
         (r/ok {:run rid :reuse? reuse? :stack stack :cells cells :extra extra :resolution resolution
                :wirings wirings :plan plan :specs specs :ctx ctx'})))))
 
@@ -333,12 +334,17 @@
 
 (def ^:private kept-error-keys [:error :message :reason :var :hint :exit :leftovers :run :dir :root :stderr])
 
+(defn- spec-outcome
+  "What `spec` itself adds to the outcome of its cell, run or not."
+  [spec]
+  {:policy (:verdict-policy spec) :sha (:sha spec)})
+
 (defn- cell-error
   "The :error cell result of `spec` that could not run: `err` names why."
   [spec err t0 t1 scrub]
   (-> (suite/cell-result (:run spec) (:cell spec)
-                         {:exit nil :report (r/err :report/none {}) :started-at t0 :finished-at t1
-                          :policy (:verdict-policy spec)})
+                         (merge (spec-outcome spec)
+                                {:exit nil :report (r/err :report/none {}) :started-at t0 :finished-at t1}))
       (assoc :test-id (:test-id spec) :trace-id (:trace-id spec) :reports-dir (:reports-dir spec)
              :status :error
              :reason (or (:error err) :compose/runner-failed)
@@ -378,13 +384,13 @@
                       redact? (redact-report raw (get-in spec [:cell :suite/id]))
                       :else raw)
                 result (suite/cell-result (:run spec) (:cell spec)
-                                          {:exit (:exit ok)
-                                           :report rep
-                                           :oom (:oom ok)
-                                           :started-at (or (:started-at ok) t0)
-                                           :finished-at (or (:finished-at ok) ((:now ctx)))
-                                           :timed-out? (boolean (:timed-out? ok))
-                                           :policy (:verdict-policy spec)})
+                                          (merge (spec-outcome spec)
+                                                 {:exit (:exit ok)
+                                                  :report rep
+                                                  :oom (:oom ok)
+                                                  :started-at (or (:started-at ok) t0)
+                                                  :finished-at (or (:finished-at ok) ((:now ctx)))
+                                                  :timed-out? (boolean (:timed-out? ok))}))
                 tail (when-not redact? (:output ok))
                 result (cond-> (assoc result :test-id (:test-id spec) :trace-id (:trace-id spec)
                                       :reports-dir (:reports-dir spec))
@@ -657,11 +663,11 @@
   "Result<{:plan :run :stack :status :exit :summary :cells [cell-result]
    :stack-kept? :reused? :summary-file}>: run the suite x project (x variant)
    matrix `opts` {:suites names :projects names :variants names :run RunId?
-   :keep-up? :wait? (default true) :dry-run? :skip-fails? :all?}; names as
+   :keep-up? :wait? (default true) :dry-run? :skip-fails? :all? :sha s?}
+   (:sha, the commit under test, is kept in every result); names as
    promote.suite/parse-names takes them (X,Y as one string, a coll, nil for
-   all). `:skip-fails?` (nil: each suite's own :suite/skip-fails?) makes a
-   skipped case fail its cell. `:exit` is 0 every cell passed, 1 a test
-   failed, 2 something could not run (2 wins). A suite's :suite/variants run
+   all). `:skip-fails?` (nil: each suite's own) makes a skipped case fail
+   its cell. `:exit` is 0 passed, 1 a test failed, 2 could not run (2 wins). A suite's :suite/variants run
    as cells of their own (`<suite>@<variant>`), one after the other on the
    same stack, each with its env over the suite's, applied to the runner only.
 
