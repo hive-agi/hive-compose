@@ -4,7 +4,8 @@
    says of, or with volumes=true removes from, the volumes under their
    compose projects (`release!`). Which volume is the run's own is decided in
    `promote.run-volumes`."
-  (:require [hive-compose.port :as port]
+  (:require [clojure.string :as str]
+            [hive-compose.port :as port]
             [hive-compose.promote.run-volumes :as run-volumes]
             [hive-dsl.result :as r]))
 
@@ -66,7 +67,8 @@
       (assoc vol :why :docker-refused :error (failure x)))))
 
 (def ^:private hint
-  (str "the run's volumes were kept; stack-down volumes=true removes those the run created "
+  (str "the run's volumes were kept and the run is no longer recorded: docker volume rm <name> removes one now. "
+       "volumes=true on the stack-down itself removes those the run is proven to have created "
        "(never a shared provider's, never one under :kept-because)"))
 
 (defn- report
@@ -85,6 +87,19 @@
       (seq because) (assoc :kept-because because)
       error (assoc :volumes-error error)
       (and (seq kept) (not volumes?)) (assoc :volumes-hint hint))))
+
+(def said
+  "The keys of `report`, for the answer of a stack-up that a stack-down
+   cancelled: the down it ran itself removed no volume."
+  [:kept-volumes :kept-because :volumes-error :volumes-hint])
+
+(defn not-applied
+  "What a stack-down with volumes=true says of `rids`, runs it only
+   cancelled: their stack-ups take them down, and that down asks nothing of
+   the volumes."
+  [rids]
+  (str "volumes=true was not applied to " (str/join ", " rids) ", still starting: the volumes created so far stay, "
+       "and the cancelled stack-up names them under kept-volumes; docker volume rm <name> removes one"))
 
 (defn release!
   "`report` of the volumes of the run of entry `e`, its consumers' and its

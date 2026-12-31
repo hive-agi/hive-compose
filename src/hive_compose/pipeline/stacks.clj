@@ -627,14 +627,16 @@
 
 (defn- settle-run!
   "The answer of stack-up! for run `rid` from `res`, `start-run!`'s Result:
-   ok marks the run :up; a cancel takes down what it started; any other
-   error leaves the run :partial for stack-down! to release."
+   ok marks the run :up; a cancel takes down what it started and names the
+   volumes that stay; any other error leaves the run :partial for
+   stack-down! to release."
   [ctx engine rid res]
   (cond
     (r/ok? res) (do (record! ctx rid #(-> % (assoc :status :up) (dissoc :step))) res)
     (= :compose/stack-up-cancelled (:error res))
     (let [down (down-run! ctx engine rid)]
-      (cond-> (assoc res :run rid :message "a stack-down cancelled this stack-up; what it had started was taken down")
+      (cond-> (merge res {:run rid :message "a stack-down cancelled this stack-up; what it had started was taken down"}
+                     (select-keys (:ok down) stack-volumes/said))
         (r/err? down) (assoc :down down :hint (str "taking it down failed; stack-down run=" rid " again"))))
     :else (do (record! ctx rid #(assoc % :status :partial))
               (assoc res :run rid :hint (str "the run is recorded as partial; stack-down run=" rid " releases it")))))
@@ -775,20 +777,24 @@
    the stack-down verb sets, never the reaper nor a test matrix. A run still
    STARTING is not waited for: it is marked cancelled and the answer names it
    under :cancelling at once; its stack-up stops before its next step and
-   takes down what it started. The others are taken down under the stack
-   lock."
+   takes down what it started. Its volumes stay whatever :volumes? says, and
+   :volumes-note says so when it was true. The others are taken down under
+   the stack lock."
   [ctx opts]
   (r/let-ok [rids (runs-of ctx opts)]
-    (let [cancelling (request-cancel! ctx rids)
-          rest-rids (vec (remove (set cancelling) rids))]
+    (let [volumes? (boolean (:volumes? opts))
+          cancelling (request-cancel! ctx rids)
+          rest-rids (vec (remove (set cancelling) rids))
+          cancelled (cond-> {}
+                      (seq cancelling) (assoc :cancelling cancelling)
+                      (and volumes? (seq cancelling)) (assoc :volumes-note (stack-volumes/not-applied cancelling)))]
       (if (empty? rest-rids)
-        (r/ok {:runs [] :cancelling cancelling
-               :note "the run is still starting: its stack-up stops before its next step and takes down what it started; stack-status shows it until then"})
+        (r/ok (merge {:runs [] :note "the run is still starting: its stack-up stops before its next step and takes down what it started; stack-status shows it until then"}
+                     cancelled))
         (serialized ctx
           (r/let-ok [engine (stack-engine ctx)
-                     reports (all-ok #(down-run! ctx engine % (boolean (:volumes? opts))) rest-rids)]
-            (r/ok (cond-> {:runs reports}
-                    (seq cancelling) (assoc :cancelling cancelling)))))))))
+                     reports (all-ok #(down-run! ctx engine % volumes?) rest-rids)]
+            (r/ok (merge {:runs reports} cancelled))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; reads

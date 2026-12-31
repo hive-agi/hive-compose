@@ -76,6 +76,7 @@
       (let [rep (down! c "run1" {})]
         (is (some #{"pg-audit-run1_data"} (:kept-volumes rep)))
         (is (re-find #"volumes=true" (:volumes-hint rep)))
+        (is (re-find #"docker volume rm" (:volumes-hint rep)) "the run is gone: no later stack-down reaches them")
         (is (empty? (removals c))))))
   (testing "the reaper and the end of a test matrix never ask"
     (doseq [end! [#(do (swap! (:clock %) + (* 61 minute)) (stacks/reap! %))
@@ -184,6 +185,39 @@
     (is (r/err? (stacks/stack-up! c {:stack "audit" :run "run1"})))
     (is (contains? (volume-names c) "pg-audit-run1_data"))
     (is (= ["pg-audit-run1_data"] (:removed-volumes (down! c "run1" {:volumes? true}))))))
+
+(deftest a-down-of-a-starting-run-says-that-its-volumes-stay
+  (doseq [opts [{:volumes? true} {}]]
+    (let [c (ctx)
+          in-pg (promise)
+          go-on (promise)]
+      (up! c "audit" "run2")
+      (stub/on-call! (:engine c) (fn [[m p]] (when (= [:up-project "pg-audit-run1"] [m p])
+                                               (deliver in-pg true) @go-on)))
+      (let [up (future (stacks/stack-up! c {:stack "audit" :run "run1"}))
+            _ (is (deref in-pg 5000 false))
+            down (:ok (stacks/stack-down! c (assoc opts :run "run1")))]
+        (is (= ["run1"] (:cancelling down)))
+        (is (= (boolean (:volumes? opts)) (boolean (some->> (:volumes-note down) (re-find #"volumes=true"))))
+            "only when it was asked, and then never dropped without a word")
+        (stub/on-call! (:engine c) nil)
+        (deliver go-on true)
+        (let [res (deref up 10000 :timeout)]
+          (is (= :compose/stack-up-cancelled (:error res)) (pr-str res))
+          (is (some #{"pg-audit-run1_data"} (:kept-volumes res)) "the stack-up names what stayed"))
+        (is (contains? (volume-names c) "pg-audit-run1_data"))
+        (is (empty? (removals c)))))))
+
+(deftest a-down-of-a-stack-tells-the-starting-run-from-the-others
+  (let [c (ctx)]
+    (up! c "audit" "run1")
+    (up! c "audit" "run2")
+    (swap! (:state c) assoc-in [:stacks "run2" :status] :starting)
+    (let [down (:ok (stacks/stack-down! c {:stack "audit" :volumes? true}))]
+      (is (= ["run1"] (map :run (:runs down))))
+      (is (= ["pg-audit-run1_data"] (:removed-volumes (first (:runs down)))))
+      (is (= ["run2"] (:cancelling down)))
+      (is (re-find #"volumes=true" (str (:volumes-note down)))))))
 
 (deftest what-cannot-be-proven-stays
   (testing "a provider whose model cannot be read labels nothing"
