@@ -100,3 +100,15 @@
     (is (= :compose/unparseable (:error (port/-closure e profile)))))
   (let [e (cli/make-engine {:exec (recording-exec (atom []) (constantly (r/err :shell/timeout {:timeout-ms 1})))})]
     (is (= :shell/timeout (:error (port/-running e profile))))))
+
+(deftest run-volumes-are-removed-one-exact-name-at-a-time
+  ;; two argv builders share a shape but not an arity: stack-down's
+  ;; volume-rm-argv takes the list, the isolated run's takes one name
+  (is (= ["docker" "volume" "rm" "dc-abc_pgdata"] (cli/run-volume-rm-argv "dc-abc_pgdata")))
+  (is (= ["docker" "volume" "rm" "a_x" "a_y"] (cli/volume-rm-argv ["a_x" "a_y"])))
+  (let [calls (atom [])
+        e (cli/make-engine {:exec (recording-exec calls (constantly {:exit 0 :stdout ""}))})]
+    (is (= ["dc-abc_pgdata" "dc-abc_cache"]
+           (:removed (:ok (port/-remove-run-volumes! e ["dc-abc_pgdata" "dc-abc_cache"])))))
+    (is (= [["docker" "volume" "rm" "dc-abc_pgdata"] ["docker" "volume" "rm" "dc-abc_cache"]]
+           (mapv first @calls)))))

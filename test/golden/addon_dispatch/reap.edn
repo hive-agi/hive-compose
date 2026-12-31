@@ -9,4 +9,6 @@
      "in-use" [],
      "expired" [],
      "orphaned" [],
-     "notified" []}}}]]
+     "notified" [],
+     "clock-jump?" true,
+     "reaper-prev-at" nil}}}]]

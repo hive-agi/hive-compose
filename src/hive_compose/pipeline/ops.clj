@@ -80,7 +80,9 @@
                  (when-let [snap (:profile (active-entry ctx id))]
                    (let [[pid section?] (str/split id #"/" 2)
                          proj (get-in ctx [:settings :compose/projects pid])]
-                     (if (and section? proj)
+                     ;; an isolated run's section keeps its run's project and
+                     ;; override: re-basing would point it at the shared project
+                     (if (and section? proj (not (:profile/run snap)))
                        (target/rebase-section nil proj snap)
                        snap))))]
     (r/ok p)
@@ -365,6 +367,7 @@
         rows (for [[id a] (sort-by key (:active @(:state ctx)))
                    :let [pid (first (str/split id #"/" 2))]
                    :when (and (:profile a) (str/includes? id "/") (not (configured ctx id))
+                              (not (get-in a [:profile :profile/run]))
                               (contains? old-projects pid)
                               (not= (get old-projects pid) (get new-projects pid)))]
                (if-let [proj (get new-projects pid)]
@@ -760,9 +763,14 @@
                             (port/-closure (:engine ctx) p)))]
       (let [step (plan/down-release active id (profile/project p) services action)
             res (execute! ctx p step)
-            stopped (when (r/ok? res) (stop-programs! ctx id #{}))]
+            stopped (when (r/ok? res) (stop-programs! ctx id #{}))
+            ;; R3-M1: a STOPPED isolated section stays active (its claims, its
+            ;; run): stop keeps containers and never ends the run
+            keep? (and (= :stop action) (:profile/run p))]
         (when (r/ok? res)
-          (swap! (:state ctx) #(-> % (forget id) (entomb id {:project (profile/project p) :removed (:services step) :now ((:now ctx))}))))
+          (if keep?
+            (swap! (:state ctx) update-in [:active id] assoc :stopped-at ((:now ctx)))
+            (swap! (:state ctx) #(-> % (forget id) (entomb id {:project (profile/project p) :removed (:services step) :now ((:now ctx))})))))
         (persist! ctx)
         (r/map-ok res (fn [o] (cond-> (-> (step-report (assoc step :result res)) (assoc :out (:out o)))
                                 (seq stopped) (assoc :programs stopped))))))))
@@ -860,9 +868,14 @@
 
 (defn reconcile!
   "Forget active profiles none of whose services still run (taken down outside
-   the addon), stopping the programs they alone hold. Answers the forgotten ids."
+   the addon), stopping the programs they alone hold. Answers the forgotten ids.
+   An isolated run's section (`:profile/run`) is never forgotten here: after a
+   docker or host restart its containers are stopped, not gone, and its
+   claims (wave claims included) must survive; such a section is left to the
+   TTL reaper and its claims (FUN-D R2-B1)."
   [ctx]
   (let [dropped (vec (for [[id a] (:active @(:state ctx))
+                           :when (not (get-in a [:profile :profile/run]))
                            :when (not (program/programs-only? (:profile a)))
                            :let [running (r/bind (lookup ctx id) #(port/-running (:engine ctx) %))]
                            :when (and (r/ok? running) (not-any? (:ok running) (:services a)))]
@@ -1055,6 +1068,12 @@
           [id (cond-> {:compose-project (profile/project whole) :ok? (r/ok? res)}
                 (r/err? res) (assoc :error (select-keys res [:error :exit :stderr])))])))
 
+(defn- claim-ttl-ms
+  "The claim TTL `settings` decide, in ms, as `status` shows a claim:
+   :compose/claim-ttl-minutes, else the default of `config/defaults`."
+  [settings]
+  (* 60000 (or (:compose/claim-ttl-minutes settings) (:compose/claim-ttl-minutes config/defaults))))
+
 (defn status
   "Every configured preset and every active section, with activity, reaper
    countdown and the host programs it holds. Up front, :ok? and :config say
@@ -1078,6 +1097,8 @@
                          :idle-action (profile/idle-action settings p)
                          :activity (vec (sort (profile/activity (merge config/defaults settings) p)))}
                   (:profile/description p) (assoc :description (:profile/description p))
+                  ;; an isolated run's section: the run it belongs to
+                  (:profile/run p) (assoc :run (:profile/run p))
                   ;; the checkout, files and env NAMES the section runs with (values of *_SRC only)
                   (:profile a) (merge (target/inputs-summary (:profile a)))
                   ;; adopted running with nothing to say how it was started
@@ -1088,9 +1109,7 @@
                            :idle-seconds (quot (- now (:last-touch a)) 1000)
                            :reap-in-seconds (max 0 (quot (- (+ (:last-touch a) ttl) now) 1000)))
                   (and a bad) (assoc :reap-blocked? true)
-                  (seq (:claims a)) (assoc :claims (swarm/claims-view (:claims a) now
-                                                                      (* 60000 (or (:compose/claim-ttl-minutes settings)
-                                                                                   (:compose/claim-ttl-minutes config/defaults)))))
+                  (seq (:claims a)) (assoc :claims (swarm/claims-view (:claims a) now (claim-ttl-ms settings)))
                   (:orphaned-at a) (assoc :orphaned? true)
                   (:usage a) (assoc :usage (:usage a)
                                     :in-use-via (get-in a [:usage :sources] []))

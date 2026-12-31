@@ -217,15 +217,19 @@
    params by the constants the guard reads them through: every handler that
    runs `guard` (up, switch, restart, claim) reads both."
   (let [guarded [orphans/override-param ownership/override-param]]
-    {"up" (into ["target" "profile" "no_deps" "wait" "env"] guarded)
+    ;; run=<id> names a section of an isolated run (FUN-D) on every subject
+    ;; command but switch and build; up also reads the isolated-run options
+    {"up" (into ["target" "profile" "no_deps" "wait" "env"
+                 "isolated" "run" "ports" "shared_volumes" "dry_run"] guarded)
      "switch" (into ["target" "profile" "no_deps" "wait" "env"] guarded)
-     "restart" (into ["target" "profile" "env" "recreate"] guarded)
+     "restart" (into ["target" "profile" "env" "recreate" "run"] guarded)
      "build" ["target" "profile" "env" "services" "no_cache" "pull"]
-     "claim" (into ["target" "profile" "agent" "agent_id" "note" "ttl_minutes"] guarded)
-     "release" ["target" "profile" "agent" "agent_id" "stop"]
-     "down" ["target" "profile"] "stop" ["target" "profile"] "ps" ["target" "profile"]
-     "logs" ["target" "profile" "tail"]
-     "touch" ["target" "profile" "project"]
+     "claim" (into ["target" "profile" "agent" "agent_id" "note" "ttl_minutes" "run"] guarded)
+     "release" ["target" "profile" "agent" "agent_id" "stop" "run"]
+     "down" ["target" "profile" "run" "volumes" "agent" ownership/override-param]
+     "stop" ["target" "profile" "run"] "ps" ["target" "profile" "run"]
+     "logs" ["target" "profile" "tail" "run"]
+     "touch" ["target" "profile" "project" "run"]
      "nrepl" ["path" "project"]
      "flaky" ["suite" "project" "limit"]
      "why" ["test" "run"]

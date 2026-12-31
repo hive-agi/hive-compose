@@ -66,6 +66,24 @@
                     (when (seq v) [p v]))))
           (distinct (concat (keys b) (keys m) (keys t))))))
 
+(defn merge-run
+  "One isolated run record both sides changed (M3). The same run (equal
+   :base-project and :compose-project): an ended side wins. Two different
+   runs under one id: the LIVE side is kept and flagged :conflict (naming the
+   other's base and project), which `promote.isolated/removable` refuses, so
+   neither side's volumes can be removed until a human resolves it."
+  [_ m t]
+  (let [same? (and (= (:base-project m) (:base-project t))
+                   (= (:compose-project m) (:compose-project t)))]
+    (if same?
+      ;; m1: the pins and digests both sides recorded are kept key by key
+      (-> (if (:ended-at t) t m)
+          (assoc :images (merge (:images m) (:images t))
+                 :digests (merge (:digests m) (:digests t))))
+      (let [[keep other] (if (and (:ended-at m) (not (:ended-at t))) [t m] [m t])]
+        (assoc keep :conflict {:base-project (:base-project other)
+                               :compose-project (:compose-project other)})))))
+
 ;; ---------------------------------------------------------------------------
 ;; per-run tombstones (card 20261123154055-78bb6d45)
 ;;
@@ -147,5 +165,11 @@
       (assoc :section-tombstones (merge-tombstones base mine theirs :section-tombstones))
       ;; preexistence marks by service: an addition from either side lands, a
       ;; reconciled removal (a run saw the service gone) sticks
+      ;; the reaper's last pass time (FUN-D R3-M2): the later one wins
+      (some :reaper-at [base mine theirs])
+      (assoc :reaper-at (reduce max 0 (keep :reaper-at [mine theirs base])))
+      ;; isolated runs (FUN-D), by run id through merge-run
+      (some :runs [base mine theirs])
+      (assoc :runs (merge3 (:runs base) (:runs mine) (:runs theirs) merge-run))
       (some :preexisting [base mine theirs])
       (assoc :preexisting (merge-marks (:preexisting base) (:preexisting mine) (:preexisting theirs))))))
