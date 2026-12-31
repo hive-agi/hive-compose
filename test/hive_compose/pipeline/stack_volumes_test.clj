@@ -5,12 +5,14 @@
             [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]]
             [hive-compose.adapter.cli :as cli]
+            [hive-compose.addon :as addon]
             [hive-compose.pipeline.stack-volumes :as stack-volumes]
             [hive-compose.pipeline.stacks :as stacks]
             [hive-compose.port :as port]
             [hive-compose.promote.isolated :as isolated]
             [hive-compose.promote.run-volumes :as run-volumes]
             [hive-compose.stub :as stub]
+            [hive-compose.verbs :as verbs]
             [hive-dsl.result :as r])
   (:import (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)))
@@ -317,6 +319,70 @@
     (is (= :not-owned (get-in (down! c "run1" {:volumes? true}) [:kept-because "pg_data"])))
     (is (contains? (volume-names c) "pg_data"))
     (is (empty? (removals c)))))
+
+;; ---------------------------------------------------------------------------
+;; other agents' claims
+
+(deftest another-agents-claim-keeps-the-volumes
+  (let [claimed (fn [] (let [c (ctx)]
+                         (up! c "audit" "run1")
+                         (is (r/ok? (stacks/claim! c "run1" "a2" {})))
+                         c))
+        removed? (fn [c opts] (= ["pg-audit-run1_data"] (:removed-volumes (down! c "run1" (assoc opts :volumes? true)))))]
+    (testing "refused before anything is taken down, naming who holds the run"
+      (doseq [agent ["a1" nil]]
+        (let [c (claimed)
+              res (stacks/stack-down! c {:run "run1" :volumes? true :agent agent})]
+          (is (= :compose/held-by-another-section (:error res)))
+          (is (= [{:run "run1" :agents ["a2"]}] (:holders res)))
+          (is (contains? (:stacks @(:state c)) "run1"))
+          (is (not-any? #(= :down-project (first %)) (stub/calls (:engine c))))
+          (is (empty? (removals c))))))
+    (testing "the caller's own claim, allow_shared and a claim that ended do not hold it"
+      (is (removed? (claimed) {:agent "a2"}))
+      (is (removed? (claimed) {:agent "a1" :allow-shared? true}))
+      (let [c (claimed)]
+        (swap! (:clock c) + (* 31 minute))
+        (is (removed? c {:agent "a1"}))))
+    (testing "a down that asks nothing of the volumes goes on as ever"
+      (is (some #{"pg-audit-run1_data"} (:kept-volumes (down! (claimed) "run1" {:agent "a1"})))))))
+
+(deftest a-claim-on-one-run-of-the-stack-refuses-the-whole-call
+  (let [c (ctx)]
+    (up! c "audit" "run1")
+    (up! c "audit" "run2")
+    (stacks/claim! c "run2" "a2" {})
+    (swap! (:state c) assoc-in [:stacks "run1" :status] :starting)
+    (is (= [{:run "run2" :agents ["a2"]}]
+           (:holders (stacks/stack-down! c {:stack "audit" :volumes? true :agent "a1"}))))
+    (is (nil? (get-in @(:state c) [:stacks "run1" :cancel-requested?])) "and cancels no run")))
+
+(deftest a-claim-made-while-the-down-waits-counts
+  (let [c (ctx)
+        worker (promise)
+        blocked? #(= Thread$State/BLOCKED (.getState ^Thread %))]
+    (up! c "audit" "run1")
+    (let [down (locking (:state c)
+                 (let [down (future (deliver worker (Thread/currentThread))
+                                    (stacks/stack-down! c {:run "run1" :volumes? true :agent "a1"}))]
+                   (loop [tries 500]
+                     (when (and (pos? tries) (not (blocked? @worker)))
+                       (Thread/sleep 10)
+                       (recur (dec tries))))
+                   (is (blocked? @worker))
+                   (stacks/claim! c "run1" "a2" {})
+                   down))]
+      (is (= :compose/held-by-another-section (:error (deref down 10000 :timeout))))
+      (is (contains? (volume-names c) "pg-audit-run1_data")))))
+
+(deftest the-verb-says-who-asks
+  (let [run (:verb/run (verbs/lookup "stack-down"))
+        c (ctx)]
+    (up! c "audit" "run1")
+    (stacks/claim! c "run1" "a2" {})
+    (is (= :compose/held-by-another-section (:error (run {:ctx c} {"run" "run1" "volumes" true "agent_id" "a1"}))))
+    (is (r/ok? (run {:ctx c} {"run" "run1" "volumes" true "agent_id" "a1" "allow_shared" true}))))
+  (is (every? (get addon/command-params "stack-down") ["agent" "allow_shared"])))
 
 (deftest every-label-counts-and-so-does-the-name
   (let [e {:run "run1" :token "t1" :started-at 5500}

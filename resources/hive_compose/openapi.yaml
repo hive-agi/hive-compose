@@ -1188,11 +1188,12 @@ paths:
       description: 'take a stack run down: consumers, view networks, then the instances no other live run or section
         keeps (never a shared provider''s volume, never what ran before the run); the volumes of the run''s own
         consumers and private instances are named under kept-volumes, and volumes=true removes those the run is
-        proven to have created (kept-because says why another stays: not-owned when it has a name: of its own or
-        something else made it, older-than-run when an earlier run with this id left it, other-run when a run with
-        this id on another server made it, labels-unknown, age-unknown, docker-refused); a run still starting is
-        cancelled at once (cancelling names it), its stack-up takes down what it started, and its volumes stay also
-        with volumes=true (volumes-note says so). run, or stack for every run of it'
+        proven to have created (kept-because says why another stays: not-owned when it has a name: of its own, something
+        else made it, or the run made it but could not label it, older-than-run when an earlier run with this id
+        left it, other-run when a run with this id on another server made it, labels-unknown, age-unknown, docker-refused);
+        volumes=true is refused, and nothing taken down, while another agent claims one of the runs, unless allow_shared;
+        a run still starting is cancelled at once (cancelling names it), its stack-up takes down what it started,
+        and its volumes stay also with volumes=true (volumes-note says so). run, or stack for every run of it'
       tags:
       - stacks
       x-hive-call-op: stack-down
@@ -4119,8 +4120,8 @@ components:
           description: '[faults] {type, attributes, stream, toxicity, name}: type latency|timeout|bandwidth|reset_peer|slow_close|limit_data|slicer'
         agent:
           type: string
-          description: '[claim|release] the agent claiming; defaults to the caller''s agent_id. [down] with run=<id>
-            volumes=true: the caller, whose own claims on the run do not block'
+          description: '[claim|release] the agent claiming; defaults to the caller''s agent_id. [down|stack-down]
+            with volumes=true (down: and run=<id>): the caller, whose own claims on the run do not block'
         skip_fails:
           type: boolean
           description: '[test] a skipped case fails its cell (the case stays skipped in the report); default each
@@ -4160,9 +4161,10 @@ components:
           type: boolean
           description: '[stack-down] also remove the named volumes the run is proven to have created for its own
             consumers and private instances (never a shared provider''s, an external one, one with a name: of its
-            own, nor those of a run still starting); every other one, and without it all of them, are named under
-            kept-volumes. [down] with run=<id> alone: also remove the volumes the isolated run created (default
-            false: kept, listed as stale-run-volumes); the reaper does it too when it reaps an isolated run'
+            own, nor those of a run still starting), refused while another agent claims one of the runs unless allow_shared;
+            every other one, and without it all of them, are named under kept-volumes. [down] with run=<id> alone:
+            also remove the volumes the isolated run created (default false: kept, listed as stale-run-volumes);
+            the reaper does it too when it reaps an isolated run'
         run:
           type: string
           description: '[stack-up|stack-down|stack-status|plan|faults|why|test] the stack run id, ^[a-z0-9]{3,40}$
@@ -4237,9 +4239,10 @@ components:
           description: '[faults] what to do (default list)'
         allow_shared:
           type: boolean
-          description: '[up|switch|restart|claim|down] recreate a service another live section holds (refused by
-            default, naming the holder section and its agents); down run=<id> volumes=true: remove the run''s volumes
-            although another agent claims a section of it'
+          description: '[up|switch|restart|claim|down|stack-down] recreate a service another live section holds
+            (refused by default, naming the holder section and its agents); down run=<id> volumes=true: remove the
+            run''s volumes although another agent claims a section of it; stack-down volumes=true: remove the volumes
+            although another agent claims one of the runs'
         proxy:
           type: string
           description: '[faults] proxy name <consumer>.<capability>'
@@ -6023,9 +6026,10 @@ components:
             still hold the section''s volumes or ports (refused by default, naming them)'
         allow_shared:
           type: boolean
-          description: '[up|switch|restart|claim|down] recreate a service another live section holds (refused by
-            default, naming the holder section and its agents); down run=<id> volumes=true: remove the run''s volumes
-            although another agent claims a section of it'
+          description: '[up|switch|restart|claim|down|stack-down] recreate a service another live section holds
+            (refused by default, naming the holder section and its agents); down run=<id> volumes=true: remove the
+            run''s volumes although another agent claims a section of it; stack-down volumes=true: remove the volumes
+            although another agent claims one of the runs'
         dry_run:
           type: boolean
           description: '[test|adopt] test: answer the matrix, the stack plan and every runner spec; start nothing.
@@ -6100,9 +6104,10 @@ components:
             still hold the section''s volumes or ports (refused by default, naming them)'
         allow_shared:
           type: boolean
-          description: '[up|switch|restart|claim|down] recreate a service another live section holds (refused by
-            default, naming the holder section and its agents); down run=<id> volumes=true: remove the run''s volumes
-            although another agent claims a section of it'
+          description: '[up|switch|restart|claim|down|stack-down] recreate a service another live section holds
+            (refused by default, naming the holder section and its agents); down run=<id> volumes=true: remove the
+            run''s volumes although another agent claims a section of it; stack-down volumes=true: remove the volumes
+            although another agent claims one of the runs'
         env:
           description: '[up|switch|restart|build] extra environment for compose interpolation, e.g. {"HOST_GATEWAY_IP":
             "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created (or,
@@ -6142,13 +6147,14 @@ components:
       properties:
         agent:
           type: string
-          description: '[claim|release] the agent claiming; defaults to the caller''s agent_id. [down] with run=<id>
-            volumes=true: the caller, whose own claims on the run do not block'
+          description: '[claim|release] the agent claiming; defaults to the caller''s agent_id. [down|stack-down]
+            with volumes=true (down: and run=<id>): the caller, whose own claims on the run do not block'
         allow_shared:
           type: boolean
-          description: '[up|switch|restart|claim|down] recreate a service another live section holds (refused by
-            default, naming the holder section and its agents); down run=<id> volumes=true: remove the run''s volumes
-            although another agent claims a section of it'
+          description: '[up|switch|restart|claim|down|stack-down] recreate a service another live section holds
+            (refused by default, naming the holder section and its agents); down run=<id> volumes=true: remove the
+            run''s volumes although another agent claims a section of it; stack-down volumes=true: remove the volumes
+            although another agent claims one of the runs'
         profile:
           type: string
           description: '[up|switch|down|stop|restart|build|touch|ps|logs] preset or active section id'
@@ -6167,9 +6173,10 @@ components:
           type: boolean
           description: '[stack-down] also remove the named volumes the run is proven to have created for its own
             consumers and private instances (never a shared provider''s, an external one, one with a name: of its
-            own, nor those of a run still starting); every other one, and without it all of them, are named under
-            kept-volumes. [down] with run=<id> alone: also remove the volumes the isolated run created (default
-            false: kept, listed as stale-run-volumes); the reaper does it too when it reaps an isolated run'
+            own, nor those of a run still starting), refused while another agent claims one of the runs unless allow_shared;
+            every other one, and without it all of them, are named under kept-volumes. [down] with run=<id> alone:
+            also remove the volumes the isolated run created (default false: kept, listed as stale-run-volumes);
+            the reaper does it too when it reaps an isolated run'
       additionalProperties: false
       x-source: generated
       x-params-from: hive-compose.addon/command-params (the API refuses any other key)
@@ -6212,9 +6219,10 @@ components:
             still hold the section''s volumes or ports (refused by default, naming them)'
         allow_shared:
           type: boolean
-          description: '[up|switch|restart|claim|down] recreate a service another live section holds (refused by
-            default, naming the holder section and its agents); down run=<id> volumes=true: remove the run''s volumes
-            although another agent claims a section of it'
+          description: '[up|switch|restart|claim|down|stack-down] recreate a service another live section holds
+            (refused by default, naming the holder section and its agents); down run=<id> volumes=true: remove the
+            run''s volumes although another agent claims a section of it; stack-down volumes=true: remove the volumes
+            although another agent claims one of the runs'
         env:
           description: '[up|switch|restart|build] extra environment for compose interpolation, e.g. {"HOST_GATEWAY_IP":
             "192.168.1.5"}; a value {"pass": "<store path>"} is read from pass when the containers are created (or,
@@ -6376,8 +6384,8 @@ components:
       properties:
         agent:
           type: string
-          description: '[claim|release] the agent claiming; defaults to the caller''s agent_id. [down] with run=<id>
-            volumes=true: the caller, whose own claims on the run do not block'
+          description: '[claim|release] the agent claiming; defaults to the caller''s agent_id. [down|stack-down]
+            with volumes=true (down: and run=<id>): the caller, whose own claims on the run do not block'
         agent_id:
           type: string
           description: stamped by the MCP host on every call; claim/release fall back to it when agent is absent
@@ -6388,9 +6396,10 @@ components:
             still hold the section''s volumes or ports (refused by default, naming them)'
         allow_shared:
           type: boolean
-          description: '[up|switch|restart|claim|down] recreate a service another live section holds (refused by
-            default, naming the holder section and its agents); down run=<id> volumes=true: remove the run''s volumes
-            although another agent claims a section of it'
+          description: '[up|switch|restart|claim|down|stack-down] recreate a service another live section holds
+            (refused by default, naming the holder section and its agents); down run=<id> volumes=true: remove the
+            run''s volumes although another agent claims a section of it; stack-down volumes=true: remove the volumes
+            although another agent claims one of the runs'
         note:
           type: string
           description: '[claim] what the agent works on (required with ttl_minutes)'
@@ -6426,8 +6435,8 @@ components:
       properties:
         agent:
           type: string
-          description: '[claim|release] the agent claiming; defaults to the caller''s agent_id. [down] with run=<id>
-            volumes=true: the caller, whose own claims on the run do not block'
+          description: '[claim|release] the agent claiming; defaults to the caller''s agent_id. [down|stack-down]
+            with volumes=true (down: and run=<id>): the caller, whose own claims on the run do not block'
         agent_id:
           type: string
           description: stamped by the MCP host on every call; claim/release fall back to it when agent is absent
@@ -6570,6 +6579,16 @@ components:
     Req_stack-down:
       type: object
       properties:
+        agent:
+          type: string
+          description: '[claim|release] the agent claiming; defaults to the caller''s agent_id. [down|stack-down]
+            with volumes=true (down: and run=<id>): the caller, whose own claims on the run do not block'
+        allow_shared:
+          type: boolean
+          description: '[up|switch|restart|claim|down|stack-down] recreate a service another live section holds
+            (refused by default, naming the holder section and its agents); down run=<id> volumes=true: remove the
+            run''s volumes although another agent claims a section of it; stack-down volumes=true: remove the volumes
+            although another agent claims one of the runs'
         run:
           type: string
           description: '[stack-up|stack-down|stack-status|plan|faults|why|test] the stack run id, ^[a-z0-9]{3,40}$
@@ -6584,9 +6603,10 @@ components:
           type: boolean
           description: '[stack-down] also remove the named volumes the run is proven to have created for its own
             consumers and private instances (never a shared provider''s, an external one, one with a name: of its
-            own, nor those of a run still starting); every other one, and without it all of them, are named under
-            kept-volumes. [down] with run=<id> alone: also remove the volumes the isolated run created (default
-            false: kept, listed as stale-run-volumes); the reaper does it too when it reaps an isolated run'
+            own, nor those of a run still starting), refused while another agent claims one of the runs unless allow_shared;
+            every other one, and without it all of them, are named under kept-volumes. [down] with run=<id> alone:
+            also remove the volumes the isolated run created (default false: kept, listed as stale-run-volumes);
+            the reaper does it too when it reaps an isolated run'
       additionalProperties: false
       x-source: generated
       x-params-from: hive-compose.addon/command-params (the API refuses any other key)

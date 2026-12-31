@@ -771,17 +771,50 @@
     (when (seq marked) (persist! ctx))
     marked))
 
+(defn- held-by-others
+  "[{:run :agents}] of the runs `rids` that an agent other than `agent` holds
+   with a live claim."
+  [ctx rids agent]
+  (let [t (now ctx)
+        ttl (claim-ttl-ms (:settings ctx))]
+    (vec (for [rid rids
+               :let [holders (sort (for [[a c] (get-in (stacks ctx) [rid :claims])
+                                         :when (and (not= a agent) (run/claim-live? c t ttl))]
+                                     a))]
+               :when (seq holders)]
+           {:run rid :agents (vec holders)}))))
+
+(defn- volumes-unclaimed
+  "Result<nil>: a down of `rids` that removes volumes too is refused while an
+   agent other than `:agent` holds a live claim on one of them, unless
+   `:allow-shared?`, as `down run=<id> volumes=true` is for an isolated run."
+  [ctx rids {:keys [volumes? agent allow-shared?]}]
+  (let [held (when (and volumes? (not allow-shared?)) (held-by-others ctx rids agent))]
+    (if (empty? held)
+      (r/ok nil)
+      (r/err :compose/held-by-another-section
+             {:holders held
+              :message (str "agents hold live claims on "
+                            (str/join "; " (for [{:keys [run agents]} held]
+                                             (str "stack run " run " (" (str/join ", " agents) ")"))))
+              :hint (str "nothing was taken down. Ask the claiming agent first, leave volumes=true out, or pass "
+                         "allow_shared=true to remove the volumes anyway"
+                         (when (nil? agent) "; this call names no agent (agent/agent_id), so every claim counts as another's"))}))))
+
 (defn stack-down!
   "Result<{:runs [report]}>: take down `opts` {:run id} or every run of
    {:stack id}. Volumes stay unless `opts` has :volumes? true, which only
-   the stack-down verb sets, never the reaper nor a test matrix. A run still
+   the stack-down verb sets, never the reaper nor a test matrix; it is
+   refused, and nothing taken down, while an agent other than :agent holds a
+   live claim on one of the runs, unless :allow-shared?. A run still
    STARTING is not waited for: it is marked cancelled and the answer names it
    under :cancelling at once; its stack-up stops before its next step and
    takes down what it started. Its volumes stay whatever :volumes? says, and
    :volumes-note says so when it was true. The others are taken down under
    the stack lock."
   [ctx opts]
-  (r/let-ok [rids (runs-of ctx opts)]
+  (r/let-ok [rids (runs-of ctx opts)
+             _ (volumes-unclaimed ctx rids opts)]
     (let [volumes? (boolean (:volumes? opts))
           cancelling (request-cancel! ctx rids)
           rest-rids (vec (remove (set cancelling) rids))
@@ -793,6 +826,9 @@
                      cancelled))
         (serialized ctx
           (r/let-ok [engine (stack-engine ctx)
+                     ;; again under the lock a claim takes too: one made while
+                     ;; this call waited for it counts
+                     _ (volumes-unclaimed ctx rest-rids opts)
                      reports (all-ok #(down-run! ctx engine % volumes?) rest-rids)]
             (r/ok (merge {:runs reports} cancelled))))))))
 
