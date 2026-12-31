@@ -30,9 +30,9 @@
     (seq (:files spec)) (assoc :profile/files (:files spec))))
 
 (defn labelled
-  "ProjectSpec `spec`, the copy of shared project `base` that `run` ({:rid})
-   brings up for a consumer or a private instance, with the :volume-labels of
-   the volumes compose creates for that copy alone. Unchanged when its model
+  "ProjectSpec `spec`, the copy of shared project `base` that `run` ({:rid
+   :token}) brings up for a consumer or a private instance, with the
+   :volume-labels of the volumes compose creates for that copy alone. Unchanged when its model
    cannot be read: its volumes then carry no proof and stay at the down."
   [spec engine run base]
   (let [model (when (satisfies? port/IIsolatedRuns engine)

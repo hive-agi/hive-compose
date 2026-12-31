@@ -5,14 +5,26 @@
 
    Two halves. At the up, the override puts the ownership labels on the
    volumes compose creates for that copy alone (`labels-of`). At the down, a
-   volume is the run's only when it carries every label and was created no
-   earlier than the run started (`why-kept`): a run id can be used again, and
-   the volume an earlier run left under it carries the same labels. A name
-   is never the proof, nor is the compose project it is listed under."
+   volume is the run's only when it carries every label, the token of that
+   very run among them, and was created no earlier than the run started
+   (`why-kept`): a run id can be used again, by a later run or by a second
+   server with a state file of its own on the same docker daemon. A name is
+   never the proof, nor is the compose project it is listed under."
   (:require [hive-compose.promote.isolated :as isolated]
             [hive-compose.promote.override :as override]))
 
 ;; SPDX-License-Identifier: MIT
+
+(def token-label
+  "The label that holds the token of the run that created a volume. A token
+   is drawn at random for each stack-up, so no two runs share one."
+  "hive.compose.run-token")
+
+(defn ownership-labels
+  "The labels of a volume that run `run` ({:rid :token}) creates for its copy
+   of shared project `base`: those of an isolated run, and the run's token."
+  [base {:keys [rid token]}]
+  (assoc (isolated/ownership-labels base rid) token-label token))
 
 (defn- own-volumes
   "Keys of the top-level volumes of `model` that every copy of the project
@@ -29,11 +41,11 @@
 
 (defn labels-of
   "{volume-key {label value}}: what the override of a copy of shared project
-   `base` in run `run` ({:rid}) puts on the volumes of `model` (the project's
-   merged model, read under the compose project of the copy)."
-  [model base {:keys [rid]}]
+   `base` in run `run` ({:rid :token}) puts on the volumes of `model` (the
+   project's merged model, read under the compose project of the copy)."
+  [model base run]
   (into (sorted-map)
-        (map (fn [k] [k (isolated/ownership-labels base rid)]))
+        (map (fn [k] [k (ownership-labels base run)]))
         (own-volumes model)))
 
 (defn own-projects
@@ -47,8 +59,8 @@
                       (remove :instance/share? (vals (get-in e [:plan :stack/instances])))))))
 
 (defn- owned?
-  "True when `labels` carry the labels of a volume that run `run` created
-   under compose project `cp`."
+  "True when `labels` carry the labels of a volume that a run named `run`
+   created under compose project `cp`."
   [labels cp run]
   (and (seq (get labels isolated/volume-label))
        (seq (get labels isolated/base-label))
@@ -66,11 +78,13 @@
    docker did not answer them) under compose project `cp` was created by the
    run of entry `e`; else why it is not taken: :labels-unknown, :not-owned (a
    label is missing or another's: the volume has a name of its own, or
-   something else made it), :age-unknown, or :older-than-run (left by an
-   earlier run that had the same id)."
+   something else made it), :age-unknown, :older-than-run (left by an
+   earlier run that had the same id), or :other-run (its token is another
+   run's: a second server used the same id)."
   [e cp {:keys [labels created-at]}]
   (cond
     (nil? labels) :labels-unknown
     (not (owned? labels cp (:run e))) :not-owned
     (not (and created-at (:started-at e))) :age-unknown
-    (not (since-start? created-at (:started-at e))) :older-than-run))
+    (not (since-start? created-at (:started-at e))) :older-than-run
+    (or (nil? (:token e)) (not= (:token e) (get labels token-label))) :other-run))

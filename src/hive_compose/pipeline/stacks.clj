@@ -20,7 +20,7 @@
      claim!/release-claim!  agents hold a run (`target=stack:<run>`).
 
    Runs persist under `:stacks {run entry}` in the state, beside `:active`.
-   An entry: {:stack/id :run :started-at :last-touch :plan StackPlan
+   An entry: {:stack/id :run :token :started-at :last-touch :plan StackPlan
    :networks [name] :consumers {consumer {:compose-project :services}}
    :status :up|:partial :claims {agent Claim} :orphaned-at ms}. What ran
    before the runs is global, not per run: `:preexisting {provider-project
@@ -666,7 +666,10 @@
                _ (preflight ctx {:stack stack-id :budget budget :plan sp
                                  :running (running-instances ctx sp running)})
                t (r/ok (now ctx))
-               _ (claim-run! ctx rid (cond-> {:stack/id stack-id :run rid :started-at t :last-touch t
+               ;; on every volume the run creates (`promote.run-volumes`): the
+               ;; run id alone may name another run too
+               token (r/ok (str (random-uuid)))
+               _ (claim-run! ctx rid (cond-> {:stack/id stack-id :run rid :token token :started-at t :last-touch t
                                               :plan sp :budget budget :networks (:stack/networks sp)
                                               :consumers {} :status :starting :step "networks"}
                                        ;; claimed from the moment it is recorded: no
@@ -675,7 +678,7 @@
                                                                              [a (merge {:since t :seen t} c)]))))
                              running (probed-footprints sp) (section-held ctx))]
       (settle-run! ctx engine rid
-                   (start-run! ctx engine {:rid rid :stack-id stack-id :sp sp :ws ws
+                   (start-run! ctx engine {:rid rid :token token :stack-id stack-id :sp sp :ws ws
                                            :wait? wait? :budget budget})))))
 
 ;; ---------------------------------------------------------------------------

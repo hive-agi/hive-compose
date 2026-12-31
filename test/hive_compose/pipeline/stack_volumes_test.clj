@@ -137,6 +137,25 @@
     (is (= (conj named-volumes "pg-audit-run2_data") (volume-names c)))
     (is (contains? (:stacks @(:state c)) "run2"))))
 
+(defn- other-server
+  "A second server on the docker daemon of `c`, with a state file of its own."
+  [c]
+  (assoc c :state (atom {:active {} :current nil})))
+
+(deftest another-servers-run-of-the-same-id-keeps-its-data
+  (let [a (ctx)
+        b (other-server a)]
+    (up! a "audit" "run1")
+    (testing "started in the same second, so no time tells them apart"
+      (swap! (:clock a) + 400)
+      (up! b "audit" "run1")
+      (let [rep (down! b "run1" {:volumes? true})]
+        (is (= :other-run (get-in rep [:kept-because "pg-audit-run1_data"])))
+        (is (contains? (volume-names a) "pg-audit-run1_data"))
+        (is (empty? (removals a)))))
+    (testing "the server that made it may remove it"
+      (is (= ["pg-audit-run1_data"] (:removed-volumes (down! a "run1" {:volumes? true})))))))
+
 (deftest a-shared-instance-gives-up-no-volume
   (let [c (ctx)]
     (up! c "shop" "run1")
@@ -194,15 +213,20 @@
         (is (re-find #"in use" (get-in rep [:volumes-error :stderr])))))))
 
 (deftest every-label-counts-and-the-name-does-not
-  (let [e {:run "run1" :started-at 5500}
+  (let [e {:run "run1" :token "t1" :started-at 5500}
         labels (merge {isolated/project-label "pg-audit-run1" isolated/volume-label "data"}
-                      (isolated/ownership-labels "pg" "run1"))
+                      (run-volumes/ownership-labels "pg" {:rid "run1" :token "t1"}))
         why #(run-volumes/why-kept e "pg-audit-run1" %)]
     (is (nil? (why {:labels labels :created-at 9000})))
-    (doseq [k (keys labels)]
+    (doseq [k (keys (dissoc labels run-volumes/token-label))]
       (is (= :not-owned (why {:labels (dissoc labels k) :created-at 9000})) k)
       (when (#{isolated/project-label isolated/run-label} k)
         (is (= :not-owned (why {:labels (assoc labels k "other") :created-at 9000})) k)))
+    (testing "the token of another run, or none on either side"
+      (is (= :other-run (why {:labels (assoc labels run-volumes/token-label "t2") :created-at 9000})))
+      (is (= :other-run (why {:labels (dissoc labels run-volumes/token-label) :created-at 9000})))
+      (is (= :other-run (run-volumes/why-kept (dissoc e :token) "pg-audit-run1"
+                                              {:labels (dissoc labels run-volumes/token-label) :created-at 9000}))))
     (is (= :not-owned (why {:labels {} :created-at 9000})))
     (is (= :labels-unknown (why nil)))
     (is (= :age-unknown (why {:labels labels})))
