@@ -512,7 +512,7 @@
 (defn override?
   "True when ProjectSpec `spec` needs a generated override file."
   [spec]
-  (boolean (or (seq (:labels spec)) (seq (:networks spec)) (seq (:container-env spec))
+  (boolean (or (seq (:labels spec)) (seq (:networks spec)) (seq (:container-env spec)) (seq (:volume-labels spec))
                (some seq (vals (:service-overrides spec))))))
 
 (defn override-doc

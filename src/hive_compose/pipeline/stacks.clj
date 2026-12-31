@@ -475,10 +475,10 @@
   "Result<row>: instance `ip` of `run` (`start-run!`'s) up (waited and gated
    when `:wait?`) and joined to each of its consumers' view networks under
    its aliases."
-  [ctx engine {:keys [rid wait? budget]} ip]
+  [ctx engine {:keys [wait? budget] :as run} ip]
   (let [spec (cond-> (run/instance-spec (:settings ctx) ip wait?)
                (not (:instance/share? ip))
-               (stack-volumes/labelled engine rid (stack/project-compose-name (project-of ctx (:instance/provider ip))))
+               (stack-volumes/labelled engine run (stack/project-compose-name (project-of ctx (:instance/provider ip))))
                (and wait? (wait-timeout-s ctx)) (assoc :wait-timeout-s (wait-timeout-s ctx))
                true (run/with-overrides (instance-caps-overrides ctx engine budget ip)))
         iid (:instance/id ip)]
@@ -508,8 +508,9 @@
         (conj wiring/run-id-var wiring/resource-attributes-var))))
 
 (defn- up-consumer!
-  "Result<row>: consumer `c` up once every instance it binds is ready."
-  [ctx engine sp ws c wait?]
+  "Result<row>: consumer `c` of `run` (`start-run!`'s) up once every instance
+   it binds is ready."
+  [ctx engine {:keys [sp ws wait?] :as run} c]
   (let [settings (:settings ctx)
         cp (get-in sp [:stack/consumers c])
         w (get ws c)
@@ -524,10 +525,11 @@
                                                             (:consumer/provider-of cp))))
                ;; each compose service is its own OTel service, the consumer a
                ;; resource attribute (friction 20261123121827-2fe9f59b)
-               _ (port/-up-project! engine (run/with-overrides
-                                            (run/consumer-spec settings (:stack/run sp) (:stack/id sp) c services w
-                                                               (injected-vars settings c w) wait?)
-                                            (run/otel-service-overrides c services (:wiring/env w))))]
+               _ (port/-up-project! engine
+                                    (-> (run/consumer-spec settings (:stack/run sp) (:stack/id sp) c services w
+                                                           (injected-vars settings c w) wait?)
+                                        (stack-volumes/labelled engine run (stack/project-compose-name proj))
+                                        (run/with-overrides (run/otel-service-overrides c services (:wiring/env w)))))]
       (r/ok {:consumer c :network (:wiring/network w)
              :compose-project (run/consumer-compose-project settings c (:stack/run sp))
              :services services}))))
@@ -593,13 +595,13 @@
   "Result<row>: container consumer `c` of run `rid` up, as step
    `consumer <c>`. Recorded BEFORE its up: a failed up leaves containers that
    stack-down must still remove. `run` is `start-run!`'s."
-  [ctx engine {:keys [rid sp ws wait?]} c]
+  [ctx engine {:keys [rid] :as run} c]
   (step! ctx rid (str "consumer " c)
          (fn []
            (record! ctx rid #(assoc-in % [:consumers c]
                                        {:compose-project (run/consumer-compose-project
                                                           (:settings ctx) c rid)}))
-           (r/map-ok (up-consumer! ctx engine sp ws c wait?)
+           (r/map-ok (up-consumer! ctx engine run c)
                      (fn [row] (record! ctx rid #(assoc-in % [:consumers c]
                                                            (select-keys row [:compose-project :services])))
                        row)))))
@@ -717,8 +719,8 @@
   "Result<report>: run `rid` taken down: its release planned against the
    state, the IO done and the entry dropped. Called under the stack lock
    (stack-down!), so no up records itself between the plan and the IO.
-   `volumes?` also removes the volumes the run made
-   (`stack-volumes/release!`); else the report names them under
+   `volumes?` also removes the volumes the run is proven to have created
+   (`stack-volumes/release!`); the report names every other one under
    :kept-volumes. A down that fails removes none."
   ([ctx engine rid] (down-run! ctx engine rid false))
   ([ctx engine rid volumes?]
@@ -733,7 +735,7 @@
      (if (empty? errors)
        ;; the entry leaves with its tombstone in ONE swap: the state merge
        ;; drops a run only for a tombstone, never for its absence
-       (let [vols (stack-volumes/release! ctx engine e volumes?)]
+       (let [vols (stack-volumes/release! engine e volumes?)]
          (swap! (:state ctx) #(-> %
                                   (update :stacks dissoc rid)
                                   (update :stack-tombstones sync/bury rid {:by tombstone-writer :reason :stack-down}

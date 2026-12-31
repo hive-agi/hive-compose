@@ -72,8 +72,8 @@
 (defprotocol IProjectVolumes
   "Optional engine capability: the named volumes a compose project owns,
    and removing named volumes. Used only by stack-down for the run-scoped
-   projects of a run: its consumers and its private instances, of the latter
-   only the volumes the run is proven to have created
+   projects of a run, its consumers and its private instances, and there only
+   for the volumes the run is proven to have created
    (`hive-compose.promote.run-volumes`). Never for a shared provider."
   (-project-volumes [e compose-project]
     "Result<[name]>: the volumes labelled com.docker.compose.project=<compose-project>, sorted.")

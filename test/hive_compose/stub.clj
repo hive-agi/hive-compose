@@ -466,15 +466,13 @@
 
 (extend-type StubEngine
   port/IProjectVolumes
-  ;; {compose-project #{volume}} set with `project-volumes!` (world key
-  ;; :project-volumes; :volumes is the isolated runs' {name {:labels}})
-  ;; plus the labelled :volumes an up created
+  ;; world key :volumes {name {:labels {k v} :created-at ms}}: what an up
+  ;; created, and what `project-volumes!` put there
   (-project-volumes [{:keys [world]} cp]
     (or (fault world :project-volumes)
-        (r/ok (vec (sort (into (get-in @world [:project-volumes cp] #{})
-                               (for [[n v] (:volumes @world)
-                                     :when (= cp (get-in v [:labels "com.docker.compose.project"]))]
-                                 n)))))))
+        (r/ok (vec (sort (for [[n v] (:volumes @world)
+                               :when (= cp (get-in v [:labels "com.docker.compose.project"]))]
+                           n))))))
   (-volume-facts [{:keys [world]} names]
     (or (fault world :volume-facts)
         (r/ok (update-vals (select-keys (:volumes @world) names) #(select-keys % [:labels :created-at])))))
@@ -483,22 +481,24 @@
     (or (fault world :remove-volumes)
         (when-let [n (first (filter #(get-in @world [:volumes % :in-use?]) names))]
           (r/err :compose/command-failed {:exit 1 :stderr (str "volume is in use: " n "\n")}))
-        (do (swap! world (fn [w]
-                           (-> w
-                               (update :volumes #(apply dissoc % names))
-                               (update :project-volumes
-                                       (fn [m] (into {} (for [[k vs] m] [k (reduce disj vs names)])))))))
+        (do (swap! world update :volumes #(apply dissoc % names))
             (r/ok {:removed (vec names)})))))
 
 (defn project-volumes!
-  "Make compose projects own named volumes `m` ({compose-project #{name}})."
+  "Make compose projects own named volumes `m` ({compose-project #{name}}),
+   created at `volume-time!` with no label but compose's own."
   [e m]
-  (swap! (:world e) update :project-volumes merge m))
+  (swap! (:world e)
+         (fn [w]
+           (update w :volumes merge
+                   (into {} (for [[cp names] m nm names]
+                              [nm {:labels {"com.docker.compose.project" cp "com.docker.compose.volume" nm}
+                                   :created-at (:volume-time w 0)}]))))))
 
 (defn project-volumes
   "#{name} the stub world's compose project `cp` owns."
   [e cp]
-  (get-in @(:world e) [:project-volumes cp] #{}))
+  (set (:ok (port/-project-volumes e cp))))
 
 ;; ---------------------------------------------------------------------------
 ;; IDataExec: `docker exec` into a running container of the world. Every call

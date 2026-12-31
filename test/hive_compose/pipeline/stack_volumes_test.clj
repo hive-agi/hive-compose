@@ -98,6 +98,37 @@
       (is (nil? (:removed-volumes rep)))
       (is (contains? (volume-names c) "pg-audit-run1_data")))))
 
+(def audit-model
+  "A consumer with a volume compose names and one with a name of its own."
+  {"volumes" {"queue" {} "inbox" {"name" "audit_inbox"}}})
+
+(deftest a-consumers-volume-needs-the-same-proof
+  (testing "what the run created goes, a volume with a name of its own stays"
+    (let [c (ctx)]
+      (stub/model! (:engine c) "audit" audit-model)
+      (up! c "audit" "run1")
+      (let [rep (down! c "run1" {:volumes? true})]
+        (is (= ["audit-run1_queue" "pg-audit-run1_data"] (:removed-volumes rep)))
+        (is (= :not-owned (get-in rep [:kept-because "audit_inbox"])))
+        (is (contains? (volume-names c) "audit_inbox")))))
+  (testing "up, plain down, up with the same id: the data of the first run stays"
+    (let [c (ctx)]
+      (stub/model! (:engine c) "audit" audit-model)
+      (up! c "audit" "run1")
+      (down! c "run1" {})
+      (swap! (:clock c) + minute)
+      (up! c "audit" "run1")
+      (let [rep (down! c "run1" {:volumes? true})]
+        (is (= :older-than-run (get-in rep [:kept-because "audit-run1_queue"])))
+        (is (contains? (volume-names c) "audit-run1_queue"))
+        (is (empty? (removals c))))))
+  (testing "a volume of the run's project that says nothing of a run stays"
+    (let [c (ctx)]
+      (up! c "audit" "run1")
+      (stub/project-volumes! (:engine c) {"audit-run1" #{"by-hand"}})
+      (is (= :not-owned (get-in (down! c "run1" {:volumes? true}) [:kept-because "by-hand"])))
+      (is (contains? (volume-names c) "by-hand")))))
+
 (deftest a-sibling-run-is-not-touched
   (let [c (ctx)]
     (up! c "audit" "run1")
@@ -145,7 +176,13 @@
     (let [c (ctx)]
       (up! c "audit" "run1")
       (stub/fail! (:engine c) :volume-facts)
-      (is (= :not-owned (get-in (down! c "run1" {:volumes? true}) [:kept-because "pg-audit-run1_data"])))
+      (is (= :labels-unknown (get-in (down! c "run1" {:volumes? true}) [:kept-because "pg-audit-run1_data"])))
+      (is (empty? (removals c)))))
+  (testing "a project whose volumes docker does not list is named, not passed over"
+    (let [c (ctx)]
+      (up! c "audit" "run1")
+      (stub/fail! (:engine c) :project-volumes)
+      (is (= "audit-run1" (get-in (down! c "run1" {:volumes? true}) [:volumes-error :compose-project])))
       (is (empty? (removals c)))))
   (testing "a volume docker refuses to remove is named as kept, with the refusal"
     (let [c (ctx)]
@@ -153,19 +190,21 @@
       (swap! (:world (:engine c)) assoc-in [:volumes "pg-audit-run1_data" :in-use?] true)
       (let [rep (down! c "run1" {:volumes? true})]
         (is (some #{"pg-audit-run1_data"} (:kept-volumes rep)))
+        (is (= :docker-refused (get-in rep [:kept-because "pg-audit-run1_data"])))
         (is (re-find #"in use" (get-in rep [:volumes-error :stderr])))))))
 
 (deftest every-label-counts-and-the-name-does-not
   (let [e {:run "run1" :started-at 5500}
         labels (merge {isolated/project-label "pg-audit-run1" isolated/volume-label "data"}
                       (isolated/ownership-labels "pg" "run1"))
-        why #(run-volumes/why-kept e "pg-audit-run1" "pg" %)]
+        why #(run-volumes/why-kept e "pg-audit-run1" %)]
     (is (nil? (why {:labels labels :created-at 9000})))
     (doseq [k (keys labels)]
       (is (= :not-owned (why {:labels (dissoc labels k) :created-at 9000})) k)
-      (when (not= k isolated/volume-label)
+      (when (#{isolated/project-label isolated/run-label} k)
         (is (= :not-owned (why {:labels (assoc labels k "other") :created-at 9000})) k)))
-    (is (= :not-owned (why nil)))
+    (is (= :not-owned (why {:labels {} :created-at 9000})))
+    (is (= :labels-unknown (why nil)))
     (is (= :age-unknown (why {:labels labels})))
     (is (= :older-than-run (why {:labels labels :created-at 4000})))
     (is (nil? (why {:labels labels :created-at 5000})) "docker cuts the time to the second")))
