@@ -250,23 +250,43 @@
       (r/err :compose/command-failed {:exit 1 :stderr (str "container " (container-name (:project spec) s)
                                                            " is unhealthy\n")}))))
 
+(defn- model-of
+  "What the files `files` of project `base` say: the model `file-model!` gave
+   that very list ([] is compose's own lookup), else the one of `model!`."
+  [w base files]
+  (or (get-in w [:file-models base (vec files)])
+      (get-in w [:models base])))
+
+(defn- spec-volumes
+  "{key volume} of the model ProjectSpec `spec` comes up with. A spec that
+   names no file runs with an override, so from the base file alone, as the
+   CLI engine brings it up."
+  [w {:keys [dir files]}]
+  (get (model-of w (profile/default-project dir) (or (seq files) ["compose.yaml"])) "volumes"))
+
+(defn- labelled-external
+  "As compose: an override that labels an external volume is refused."
+  [world spec]
+  (when-let [k (first (filter #(get-in (spec-volumes @world spec) [% "external"]) (keys (:volume-labels spec))))]
+    (r/err :compose/command-failed
+           {:exit 1 :stderr (str "volumes." k ": conflicting parameters \"external\" and \"labels\" specified\n")})))
+
 (defn- create-spec-volumes
   "World `w` after compose created the volumes of ProjectSpec `spec`: every
-   non-external volume of the project's files (`model!`), under the `name:`
-   the file gives it, whatever that name looks like, else `<project>_<key>`,
+   non-external volume of the files it comes up with, under the `name:` the
+   file gives it, whatever that name looks like, else `<project>_<key>`,
    with compose's labels and the spec's :volume-labels. One that exists stays
    as it is."
-  [w {:keys [project dir volume-labels]}]
-  (let [base (profile/default-project dir)]
-    (reduce (fn [w [k v]]
-              (let [nm (or (get v "name") (str project "_" k))]
-                (update-in w [:volumes nm]
-                           #(or % {:labels (merge {"com.docker.compose.project" project
-                                                   "com.docker.compose.volume" k}
-                                                  (get volume-labels k))
-                                   :created-at (:volume-time w 0)}))))
-            w
-            (remove #(get (val %) "external") (get-in w [:models base "volumes"])))))
+  [w {:keys [project volume-labels] :as spec}]
+  (reduce (fn [w [k v]]
+            (let [nm (or (get v "name") (str project "_" k))]
+              (update-in w [:volumes nm]
+                         #(or % {:labels (merge {"com.docker.compose.project" project
+                                                 "com.docker.compose.volume" k}
+                                                (get volume-labels k))
+                                 :created-at (:volume-time w 0)}))))
+          w
+          (remove #(get (val %) "external") (spec-volumes w spec))))
 
 (extend-type StubEngine
   port/IStackEngine
@@ -308,6 +328,7 @@
       (r/ok {:out "" :skipped :no-services})
       (or (fault world :up-project)
           (missing-network world spec)
+          (labelled-external world spec)
           ;; as compose: `up` starts the depends_on of what it names (unless
           ;; :no-deps?); the model is the one of the project the files define.
           (let [{:keys [project labels networks]} spec
@@ -677,6 +698,11 @@
 ;; recorded: [:model project override], [:remove-volumes names].
 
 (defn model! [e base model] (swap! (:world e) assoc-in [:models base] model))
+(defn file-model!
+  "Make the files `files` of project `base` say `model`, whatever `model!`
+   says; [] is what compose finds when it is given no -f."
+  [e base files model]
+  (swap! (:world e) assoc-in [:file-models base (vec files)] model))
 (defn images! [e m] (swap! (:world e) update :images merge m))
 (defn volumes! [e m] (swap! (:world e) update :volumes merge m))
 (defn volumes [e] (:volumes @(:world e) {}))
@@ -689,7 +715,7 @@
     (record! world [:model (profile/project p) (:profile/override p)])
     (or (fault world :model)
         (let [base (or (:profile/base-project p) (profile/project p))]
-          (if-let [m (get-in @world [:models base])]
+          (if-let [m (model-of @world base (:profile/files p))]
             ;; as compose: a volume the file gives no `name:` is named after
             ;; the project it is read under; a `name:` stays what it is
             (r/ok (-> m

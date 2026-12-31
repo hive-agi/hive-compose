@@ -1,12 +1,19 @@
 (ns hive-compose.pipeline.stack-volumes-test
   "Whose volumes stack-down volumes=true removes: those the run's consumers
    and private instances created, and nothing that only looks like them."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.data.json :as json]
+            [clojure.java.io :as io]
+            [clojure.test :refer [deftest is testing]]
+            [hive-compose.adapter.cli :as cli]
+            [hive-compose.pipeline.stack-volumes :as stack-volumes]
             [hive-compose.pipeline.stacks :as stacks]
+            [hive-compose.port :as port]
             [hive-compose.promote.isolated :as isolated]
             [hive-compose.promote.run-volumes :as run-volumes]
             [hive-compose.stub :as stub]
-            [hive-dsl.result :as r]))
+            [hive-dsl.result :as r])
+  (:import (java.nio.file Files)
+           (java.nio.file.attribute FileAttribute)))
 
 ;; SPDX-License-Identifier: MIT
 
@@ -246,12 +253,79 @@
         (is (= :docker-refused (get-in rep [:kept-because "pg-audit-run1_data"])))
         (is (re-find #"in use" (get-in rep [:volumes-error :stderr])))))))
 
-(deftest every-label-counts-and-the-name-does-not
+;; ---------------------------------------------------------------------------
+;; the files of the up decide
+
+(defn- fresh-dir []
+  (str (Files/createTempDirectory "hc-stack-volumes" (make-array FileAttribute 0))))
+
+(defn- pg-with-files
+  "`ctx` whose project pg names no :project/files, in a dir that holds a
+   compose file and its override partner: `base` is what the first one says,
+   `both` what compose reads when it is given no -f."
+  [base both]
+  (let [dir (io/file (fresh-dir) "pg")
+        c (assoc-in (ctx) [:settings :compose/projects "pg" :project/dir] (str dir))]
+    (doseq [f ["compose.yaml" "compose.override.yaml"]]
+      (io/make-parents (io/file dir f))
+      (spit (io/file dir f) ""))
+    (stub/file-model! (:engine c) "pg" ["compose.yaml"] base)
+    (stub/file-model! (:engine c) "pg" [] both)
+    c))
+
+(deftest a-volume-is-labelled-as-the-files-of-the-up-say
+  (testing "the base file names it by hand, the partner the up does not read gives compose's name"
+    (let [c (pg-with-files {"volumes" {"data" {"name" "pg_data"}}} {"volumes" {"data" {}}})]
+      (up! c "audit" "run1")
+      (is (nil? (get-in (stub/volumes (:engine c)) ["pg_data" :labels isolated/run-label])))
+      (is (= {"pg_data" :not-owned} (:kept-because (down! c "run1" {:volumes? true}))))
+      (is (contains? (volume-names c) "pg_data"))
+      (is (empty? (removals c)))))
+  (testing "the base file says external, the partner does not: the run comes up"
+    (let [c (pg-with-files {"volumes" {"data" {} "certs" {"external" true}}}
+                           {"volumes" {"data" {} "certs" {}}})]
+      (up! c "audit" "run1")
+      (is (= ["pg-audit-run1_data"] (:removed-volumes (down! c "run1" {:volumes? true})))))))
+
+(deftest the-model-is-read-from-the-files-the-up-names
+  (doseq [[files expected] [[nil ["compose.yaml"]]
+                            [["base.yml" "local.yml"] ["base.yml" "local.yml"]]]]
+    (let [dir (fresh-dir)
+          calls (atom [])
+          engine (cli/make-engine
+                  {:compose/stack-dir (fresh-dir)
+                   :exec (fn [argv _]
+                           (swap! calls conj argv)
+                           (r/ok {:exit 0 :stderr ""
+                                  :stdout (json/write-str {"name" "pg-run1" "volumes" {"data" {"name" "pg-run1_data"}}})}))})
+          spec (cond-> {:project "pg-run1" :dir dir :services ["db"] :labels {"hive.run" "run1"}}
+                 files (assoc :files files))
+          named (fn [argv] (map second (filter #(= "-f" (first %)) (partition 2 1 argv))))]
+      (doseq [f ["compose.yaml" "compose.override.yaml"]] (spit (io/file dir f) ""))
+      (port/-up-project! engine (stack-volumes/labelled spec engine {:rid "run1" :token "t1"} "pg"))
+      (let [[model up] @calls]
+        (is (some #{"config"} model))
+        (is (some #{"up"} up))
+        (is (= expected (named model)))
+        (is (= expected (butlast (named up))) "then the override")))))
+
+(deftest a-volume-named-by-hand-stays-whatever-its-labels-say
+  (let [c (ctx)]
+    (up! c "audit" "run1")
+    (swap! (:world (:engine c)) update :volumes
+           #(-> % (assoc "pg_data" (get % "pg-audit-run1_data")) (dissoc "pg-audit-run1_data")))
+    (is (= :not-owned (get-in (down! c "run1" {:volumes? true}) [:kept-because "pg_data"])))
+    (is (contains? (volume-names c) "pg_data"))
+    (is (empty? (removals c)))))
+
+(deftest every-label-counts-and-so-does-the-name
   (let [e {:run "run1" :token "t1" :started-at 5500}
         labels (merge {isolated/project-label "pg-audit-run1" isolated/volume-label "data"}
                       (run-volumes/ownership-labels "pg" {:rid "run1" :token "t1"}))
-        why #(run-volumes/why-kept e "pg-audit-run1" %)]
+        why #(run-volumes/why-kept e "pg-audit-run1" "pg-audit-run1_data" %)]
     (is (nil? (why {:labels labels :created-at 9000})))
+    (doseq [nm ["pg_data" "data" "pg-audit-run1_data2" "pg-audit-run1_"]]
+      (is (= :not-owned (run-volumes/why-kept e "pg-audit-run1" nm {:labels labels :created-at 9000})) nm))
     (doseq [k (keys (dissoc labels run-volumes/token-label))]
       (is (= :not-owned (why {:labels (dissoc labels k) :created-at 9000})) k)
       (when (#{isolated/project-label isolated/run-label} k)
@@ -259,7 +333,7 @@
     (testing "the token of another run, or none on either side"
       (is (= :other-run (why {:labels (assoc labels run-volumes/token-label "t2") :created-at 9000})))
       (is (= :other-run (why {:labels (dissoc labels run-volumes/token-label) :created-at 9000})))
-      (is (= :other-run (run-volumes/why-kept (dissoc e :token) "pg-audit-run1"
+      (is (= :other-run (run-volumes/why-kept (dissoc e :token) "pg-audit-run1" "pg-audit-run1_data"
                                               {:labels (dissoc labels run-volumes/token-label) :created-at 9000}))))
     (is (= :not-owned (why {:labels {} :created-at 9000})))
     (is (= :labels-unknown (why nil)))

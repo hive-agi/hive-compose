@@ -6,10 +6,12 @@
    Two halves. At the up, the override puts the ownership labels on the
    volumes compose creates for that copy alone (`labels-of`). At the down, a
    volume is the run's only when it carries every label, the token of that
-   very run among them, and was created no earlier than the run started
-   (`why-kept`): a run id can be used again, by a later run or by a second
-   server with a state file of its own on the same docker daemon. A name is
-   never the proof, nor is the compose project it is listed under."
+   very run among them, has the name compose gives it, and was created no
+   earlier than the run started (`why-kept`): a run id can be used again, by
+   a later run or by a second server with a state file of its own on the same
+   docker daemon. A name alone is never the proof, nor is the compose project
+   the volume is listed under; a name given by hand disproves it, whatever
+   the labels say."
   (:require [hive-compose.promote.isolated :as isolated]
             [hive-compose.promote.override :as override]))
 
@@ -59,10 +61,12 @@
                       (remove :instance/share? (vals (get-in e [:plan :stack/instances])))))))
 
 (defn- owned?
-  "True when `labels` carry the labels of a volume that a run named `run`
-   created under compose project `cp`."
-  [labels cp run]
+  "True when volume `nm` has the name compose gives a volume of compose
+   project `cp`, `<cp>_<key>`, and its `labels` are those of one that a run
+   named `run` created there."
+  [nm labels cp run]
   (and (seq (get labels isolated/volume-label))
+       (= nm (str cp "_" (get labels isolated/volume-label)))
        (seq (get labels isolated/base-label))
        (= cp (get labels isolated/project-label))
        (= run (get labels isolated/run-label))))
@@ -74,17 +78,18 @@
   (>= created-at (* 1000 (quot started-at 1000))))
 
 (defn why-kept
-  "nil when the volume with `facts` ({:labels {k v} :created-at ms}, nil when
-   docker did not answer them) under compose project `cp` was created by the
-   run of entry `e`; else why it is not taken: :labels-unknown, :not-owned (a
-   label is missing or another's: the volume has a name of its own, or
-   something else made it), :age-unknown, :older-than-run (left by an
-   earlier run that had the same id), or :other-run (its token is another
-   run's: a second server used the same id)."
-  [e cp {:keys [labels created-at]}]
+  "nil when volume `nm` with `facts` ({:labels {k v} :created-at ms}, nil
+   when docker did not answer them) under compose project `cp` was created by
+   the run of entry `e`; else why it is not taken: :labels-unknown,
+   :not-owned (it has a name of its own, or a label is missing or another's:
+   something else made it, or the run did and could not label it),
+   :age-unknown, :older-than-run (left by an earlier run that had the same
+   id), or :other-run (its token is another run's: a second server used the
+   same id)."
+  [e cp nm {:keys [labels created-at]}]
   (cond
     (nil? labels) :labels-unknown
-    (not (owned? labels cp (:run e))) :not-owned
+    (not (owned? nm labels cp (:run e))) :not-owned
     (not (and created-at (:started-at e))) :age-unknown
     (not (since-start? created-at (:started-at e))) :older-than-run
     (or (nil? (:token e)) (not= (:token e) (get labels token-label))) :other-run))

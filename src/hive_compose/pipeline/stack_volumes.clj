@@ -5,7 +5,9 @@
    compose projects (`release!`). Which volume is the run's own is decided in
    `promote.run-volumes`."
   (:require [clojure.string :as str]
+            [hive-compose.boundary.files :as files]
             [hive-compose.port :as port]
+            [hive-compose.promote.config :as config]
             [hive-compose.promote.run-volumes :as run-volumes]
             [hive-dsl.result :as r]))
 
@@ -15,6 +17,18 @@
   "The value of Result `x`, `default` when it is an error."
   [x default]
   (if (r/ok? x) (:ok x) default))
+
+(defn- with-files
+  "ProjectSpec `spec` naming the files its up reads. A copy comes up with an
+   override, so from the first default file of its dir alone when its project
+   names none: the partner of that file (compose.override.yaml) and a
+   COMPOSE_FILE of its .env, which compose reads when it is given no -f, are
+   not part of it. Unchanged when it names files, or the dir holds none."
+  [spec]
+  (if-let [f (when (and (empty? (:files spec)) (:dir spec))
+               (files/first-existing (:dir spec) config/compose-default-files))]
+    (assoc spec :files [f])
+    spec))
 
 (defn- copy-profile
   "The Profile that reads the model of ProjectSpec `spec`, a copy of shared
@@ -33,14 +47,16 @@
 (defn labelled
   "ProjectSpec `spec`, the copy of shared project `base` that `run` ({:rid
    :token}) brings up for a consumer or a private instance, with the
-   :volume-labels of the volumes compose creates for that copy alone.
-   Unchanged when its model cannot be read: its volumes then carry no proof
-   and stay at the down."
+   :volume-labels of the volumes compose creates for that copy alone. The
+   model that decides them is read from the very files the up then names
+   (`with-files`). Unchanged when it cannot be read: its volumes then carry
+   no proof and stay at the down."
   [spec engine run base]
-  (let [model (when (satisfies? port/IIsolatedRuns engine)
-                (ok-or (port/-model engine (copy-profile spec base)) nil))
+  (let [named (with-files spec)
+        model (when (satisfies? port/IIsolatedRuns engine)
+                (ok-or (port/-model engine (copy-profile named base)) nil))
         labels (run-volumes/labels-of model base run)]
-    (cond-> spec (seq labels) (assoc :volume-labels labels))))
+    (if (seq labels) (assoc named :volume-labels labels) spec)))
 
 (defn- failure [err] (select-keys err [:error :stderr :message]))
 
@@ -55,7 +71,7 @@
       [{:error (assoc (failure names) :compose-project cp)}]
       (let [facts (ok-or (port/-volume-facts engine (:ok names)) {})]
         (for [nm (:ok names)
-              :let [why (run-volumes/why-kept e cp (get facts nm))]]
+              :let [why (run-volumes/why-kept e cp nm (get facts nm))]]
           (cond-> {:name nm} why (assoc :why why)))))))
 
 (defn- remove!
