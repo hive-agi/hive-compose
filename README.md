@@ -1,5 +1,14 @@
 # hive-compose
 
+<!-- hive-badges -->
+
+[![Clojars Project](https://img.shields.io/clojars/v/io.github.hive-agi/hive-compose.svg)](https://clojars.org/io.github.hive-agi/hive-compose)
+[![cljdoc](https://cljdoc.org/badge/io.github.hive-agi/hive-compose)](https://cljdoc.org/d/io.github.hive-agi/hive-compose/CURRENT)
+[![release](https://github.com/hive-agi/hive-compose/actions/workflows/release.yml/badge.svg)](https://github.com/hive-agi/hive-compose/actions/workflows/release.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+
+<!-- /hive-badges -->
+
 docker compose **sections** as a hive IAddon. Name what you want to work on, a
 service or a native compose profile, and exactly that runs, closed over the
 compose file's `depends_on`. Take it down later and only that section goes;
